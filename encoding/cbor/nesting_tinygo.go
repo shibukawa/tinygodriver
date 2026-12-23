@@ -20,10 +20,13 @@ package cbor
 // there: a server handler, for one, has a goroutine of its own. With 10000, an
 // input of a few hundred bytes of nested arrays crashed the process.
 //
-// 64 leaves room for the caller's own frames below the shallowest walk and is
-// still past any schema a CBOR application meets. A target whose
-// -stack-size is smaller than the hosted default wants a smaller number still,
-// set through DecoderOptions, EncoderOptions or Profile.WithMaxNestedLevels.
-// TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine holds the number to the
-// stack it has to fit.
-const defaultMaxNestedLevels = 64
+// 32 leaves room for the caller's own frames below the shallowest walk on any
+// architecture, and is still past any schema a CBOR application meets: COSE
+// keys and WebAuthn data nest fewer than eight levels. 64 fitted darwin/arm64,
+// but frames are larger on linux/amd64, where the package's tinygo test
+// binary died without a message in CI. A target whose
+// -stack-size is smaller than the hosted default of 64 KiB wants a smaller
+// number still, set through DecoderOptions, EncoderOptions or
+// Profile.WithMaxNestedLevels. The test holds the number to the stack it has
+// to fit.
+const defaultMaxNestedLevels = 32

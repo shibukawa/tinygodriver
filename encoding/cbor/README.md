@@ -82,7 +82,7 @@ field sits.
 ### How deep is deep
 
 `MaxNestedLevels` defaults to 10000 on standard Go — the same number
-`encoding/json` uses, and for the same reason — and to **64 on TinyGo**. It is a
+`encoding/json` uses, and for the same reason — and to **32 on TinyGo**. It is a
 **stack safety net, not a budget**: both profiles take it, and no schema should
 ever meet it.
 
@@ -100,9 +100,14 @@ size. The last row is the duplicate-key check, the deepest walk per level; the
 others die between 209 (`Decoder.ReadRaw`, `Encoder.WriteRaw`) and 440
 (`Reader.Skip`) levels. Real calls mostly run on such a goroutine — a server
 handler does — so the 10000 that both compilers used to share let a few hundred
-bytes of nested arrays crash a TinyGo process. 64 leaves room for the caller's
-own frames, and `TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine` holds it to
-that. A target built with a smaller `-stack-size` wants a smaller number still.
+bytes of nested arrays crash a TinyGo process. Frames are larger on
+linux/amd64 than on darwin/arm64, so the number has to leave room for the
+caller's own frames on both; with 64, the tests died without a message on
+linux/amd64 in CI. 32 does, and is still
+past COSE keys and WebAuthn data, which nest fewer than eight levels.
+`TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine` holds it to that in CI on
+both. A target built with a smaller `-stack-size` than the hosted 64 KiB wants a
+smaller number still.
 
 Narrow it deliberately if you want a structural check on a known schema:
 

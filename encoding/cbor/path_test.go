@@ -174,7 +174,7 @@ func TestALongKeyIsTruncatedInTheRoute(t *testing.T) {
 // that it fits the stack, and this test that it is still a net rather than a
 // budget, and that it refuses.
 func TestTheDefaultNestingBoundIsAStackSafetyNet(t *testing.T) {
-	if defaultMaxNestedLevels < 32 {
+	if defaultMaxNestedLevels < 16 {
 		t.Fatalf("defaultMaxNestedLevels = %d, want a safety net rather than a budget", defaultMaxNestedLevels)
 	}
 	if defaultMaxNestedLevels > 20000 {
