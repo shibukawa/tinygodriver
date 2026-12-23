@@ -102,6 +102,10 @@ func TestCloseWakesBlockedRecv(t *testing.T) {
 // process. The kernel raises SIGPIPE for it, and TinyGo installs no handler,
 // so the default disposition would kill the test binary without a message.
 // darwin turns it off per socket (SO_NOSIGPIPE), Linux per call (MSG_NOSIGNAL).
+//
+// A binary that inherits SIGPIPE as ignored cannot fail this way, and the
+// GitHub runner starts its steps like that; tinygo test restores the default,
+// which is how CI caught it in websocket's TestReadLimit.
 func TestSendToClosedPeerFails(t *testing.T) {
 	d := New()
 	ln, err := d.Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -142,15 +146,20 @@ func TestSendToClosedPeerFails(t *testing.T) {
 	}
 	d.Close(conn)
 
-	// The first writes can still succeed into the send buffer; the peer's RST
-	// makes a later one fail with EPIPE, which is where SIGPIPE would fire.
+	// The first writes can still succeed into the send buffer. The peer's RST
+	// fails the next one, on Linux with ECONNRESET, and only the writes after
+	// that fail with EPIPE, which is where SIGPIPE fires. So keep writing past
+	// the first failure.
 	buf := make([]byte, 64<<10)
+	failures := 0
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for failures < 3 && time.Now().Before(deadline) {
 		if _, err := d.Send(client, buf, 0, time.Time{}); err != nil {
-			return
+			failures++
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("Send to a closed peer kept succeeding for 5s")
+	if failures < 3 {
+		t.Fatalf("Send to a closed peer failed %d times in 5s, want 3", failures)
+	}
 }

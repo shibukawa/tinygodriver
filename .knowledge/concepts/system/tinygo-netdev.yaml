@@ -50,11 +50,27 @@ facts:
     tls_attach_point:
       was: sysTLSConnect ran only inside Device.Connect, so a live socket could not upgrade
       now: requirement:tls-upgrade-seam, satisfied by upgradeTLS(fd, ...) on darwin and linux
+  defects_fixed_2026_12_23:
+    found_by: the first CI runs of tinygo test on linux/amd64, diagnosed from gdb thread dumps
+    close_does_not_wake_on_linux: >
+      close(2) on Linux does not wake a thread already blocked on the descriptor, so Server.Close,
+      Server.Shutdown and fasthttp's Shutdown hung waiting for a Serve goroutine stuck in accept(2).
+      sysClose there now calls shutdown(SHUT_RDWR) first. darwin's close does wake it. Pinned by
+      TestCloseWakesBlockedAccept and TestCloseWakesBlockedRecv
+    sigpipe_on_linux: >
+      a write to a peer that had gone raised SIGPIPE, which TinyGo does not handle, so the process died
+      without a message; gdb caught it in websocket TestReadLimit, in sysSend's write(2). netdev and the
+      mbedTLS BIO now send with sendto(MSG_NOSIGNAL); darwin already set SO_NOSIGPIPE per socket. Pinned
+      by TestSendToClosedPeerFails. The GitHub runner starts steps with SIGPIPE ignored (SigIgn 0x1000),
+      so a test binary run directly inherits that and cannot fail this way; under tinygo test or gdb it can
+    shared_errno: rule:netdev-syscall-status, no_shared_errno_2026_12_23
   still_open:
     listener_addr: >
       net.Listener.Addr() reports port 0 for a port 0 listen; the remaining fix is upstream in tinygo
       net, see decision:netdev-socket-addr-ownership
-    windows_untested: the winsock error mapping was written without a windows host
+    windows_untested: >
+      the winsock error mapping was written without a windows host. Since 2026-12-23 the netdev tests run
+      on windows-latest in CI under host go and pass, which exercises it only for the errors they reach
     local_addr: >
       net.Conn.LocalAddr() still returns nil even though Device.LocalAddr(sockfd) now exists; tinygo net
       does not call it. Same root as listener_addr
