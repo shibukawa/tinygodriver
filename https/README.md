@@ -339,19 +339,22 @@ mingw-w64 toolchain, which that file already required.
   `WithClientCertificate` returns `ErrClientCertificateUnsupported` there. They
   work in standard Go builds and on Linux.
 - **Client certificates on Windows must carry an RSA key.** Schannel wants a
-  `CERT_CONTEXT` with a CNG key handle, and the only blob `CryptDecodeObjectEx`
+  `CERT_CONTEXT` with a CNG key, and the only blob `CryptDecodeObjectEx`
   hands straight to `NCryptImportKey` is RSA. Both `RSA PRIVATE KEY` (PKCS#1)
   and `PRIVATE KEY` (PKCS#8 wrapping RSA) are accepted; an EC key returns
   `ErrClientCertificateUnsupported` rather than being silently dropped.
-- **The Windows backend has never run on Windows.** It cross-compiles, vets and
-  links under mingw-w64, and 10 of the 21 tests pass under Wine 11 — including
-  the handshake, record I/O, the STARTTLS upgrade, and every rejection path.
-  The other 11 fail on two Wine stubs rather than on this code: Wine's crypt32
-  accepts only the pre-Vista `CERT_CHAIN_ENGINE_CONFIG` and so cannot do
-  `hExclusiveRoot` verification, and its CNG is a stub that cannot import a
-  private key. Custom-anchor acceptance and client certificates therefore need
-  a real Windows host. See `requirement:windows-tinygo-feasibility` for the
-  measured detail.
+- **A Windows client certificate's key is stored while the client uses it.**
+  Schannel does its private-key work in LSASS and opens the key by name, so a
+  key that exists only in this process fails the handshake with
+  `SEC_E_UNKNOWN_CREDENTIALS`. The key is therefore imported into the user's
+  CNG key store under a name unique to the credential, `tinygodriver-...`, and
+  deleted when the credential is freed. A process that dies before then leaves
+  that key file in the user's profile.
+- **The Windows backend runs in CI on real Windows.** The windows-latest job runs
+  the whole suite with `-tags force_tinygo_logic`, which drives this C code
+  from standard Go: handshake, record I/O, the STARTTLS upgrade, custom-anchor
+  acceptance, every rejection path and client certificates. TinyGo itself is
+  not run on Windows there; it cross-compiles for windows/amd64.
 - **Certificate failure reasons are coarse when a custom CA is configured.** The
   verify block reports a single accept/reject decision, so a hostname mismatch
   and an untrusted chain can both surface as `ErrCertificateInvalid`. Without a

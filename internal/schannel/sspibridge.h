@@ -34,8 +34,10 @@ void https_sc_calist_free(uintptr_t list);
 // key_pkcs8 tells the decoder whether the key is a PKCS#8 PrivateKeyInfo
 // rather than a bare PKCS#1 RSAPrivateKey.
 //
-// The private key is imported as an ephemeral CNG key, so no key container is
-// created in the user's profile and nothing outlives the process.
+// The private key is imported as a CNG key under a name unique to this call,
+// because Schannel opens it by name from LSASS; https_sc_clientcert_free
+// deletes it. A process that never frees the credential leaves the key in the
+// user's profile, named "tinygodriver-...".
 int https_sc_clientcert_new(const void *cert_der, int cert_len,
                             const void *key_der, int key_len, int key_pkcs8,
                             uintptr_t *out, int *status);
