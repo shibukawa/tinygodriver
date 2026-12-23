@@ -117,11 +117,17 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 			// whose connection carries one.
 			var host, port string
 			if host, port, err = net.SplitHostPort(mc.cfg.Addr); err == nil {
-				mc.netConn, err = https.DialPlain(dctx, host, port)
+				// PETITWEB: dialContext enforces dctx; see dial_tinygo.go.
+				mc.netConn, err = dialContext(dctx, mc.cfg.Net, mc.cfg.Addr, func() (net.Conn, error) {
+					return https.DialPlain(dctx, host, port)
+				})
 			}
 		} else {
 			nd := net.Dialer{}
-			mc.netConn, err = nd.DialContext(dctx, mc.cfg.Net, mc.cfg.Addr)
+			// PETITWEB: dialContext enforces dctx; see dial_tinygo.go.
+			mc.netConn, err = dialContext(dctx, mc.cfg.Net, mc.cfg.Addr, func() (net.Conn, error) {
+				return nd.DialContext(dctx, mc.cfg.Net, mc.cfg.Addr)
+			})
 		}
 	}
 	if err != nil {

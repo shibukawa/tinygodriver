@@ -66,6 +66,7 @@ import _ "github.com/shibukawa/tinygodriver/netdev"
 ```
 
 Unix sockets and IPv6 are unavailable, so connect over TCP to an IPv4 host. The
-DSN `timeout=` parameter has no effect, because TinyGo's `net.Dialer` ignores
-both its `Timeout` field and the context. `readTimeout`, `writeTimeout` and
-query-level deadlines all work.
+DSN `timeout=` parameter, `readTimeout`, `writeTimeout` and query-level
+deadlines all work. TinyGo's `net.Dialer` ignores its `Timeout` field and the
+context, so the TinyGo backend enforces the dial deadline itself; see
+[tinygomysql/README.md](./tinygomysql/README.md#dial-timeouts).

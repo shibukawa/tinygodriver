@@ -60,6 +60,24 @@ Consequences for callers:
   Build with `-tags darwinstarttlswith13` to use mbedTLS and get 1.3.
 - Client certificates are unsupported on macOS, as elsewhere in `https`.
 
+### Dial timeouts
+
+TinyGo's `net.Dialer.DialContext` ignores both `Timeout` and the context, and
+`https.DialPlain`, the TLS path's dialer, checks the context only before it
+starts. A dial to a host that never answered therefore blocked until the OS
+gave up, about 75 seconds, whatever the DSN's `timeout=` or the caller's
+context said.
+
+`connector.go` now dials through `dialContext`, which on TinyGo
+(`dial_tinygo.go`) runs the dial on its own goroutine and returns when the
+context ends, with the error standard Go returns: a `*net.OpError` whose `Err`
+reads `i/o timeout` for a deadline, and one that matches `context.Canceled`
+for a cancellation. The abandoned dial keeps its goroutine until the OS ends
+it, and closes any connection it eventually makes. On standard Go
+(`dial_std.go`) it calls the dialer directly. Upstream's own
+`TestConnectorReturnsTimeout` covers the deadline, and
+`TestConnectorStopsDialingWhenCanceled` (`dial_test.go`) the cancellation.
+
 ## Known limitations under TinyGo
 
 - **The cooperative scheduler breaks cancellation.** Under
@@ -67,9 +85,6 @@ Consequences for callers:
   goroutine that cancels a query never runs and the deadline is ignored with no
   error. The threads scheduler is the default on desktop targets.
 - **Unix sockets are unavailable.** TinyGo's `net` supports `tcp` only.
-- **DSN `timeout=` has no effect.** TinyGo's `net.Dialer.DialContext` ignores
-  both `Timeout` and the context. `readTimeout`, `writeTimeout` and
-  context deadlines on queries do work.
 - **`LocalAddr()` is nil** on a dialed connection, so log lines read
   `read tcp <nil>->host:port`.
 
