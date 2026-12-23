@@ -48,22 +48,31 @@ jobs:
       matrix:
         # Nearly all of a tinygo job is compiling, and the link and LLVM's
         # whole-program optimization of each test binary are not cached, so
-        # Linux, with four cores a runner, is split three ways. macOS keeps
-        # one job: its runners are scarcer, and it is quicker already.
+        # Linux, with four cores a runner, is split three ways, with the
+        # examples on a fourth. macOS keeps one job: its runners are scarcer,
+        # and it is quicker already.
         include:
           - os: macos-latest
             asset: darwin-arm64
             shard: 1/1
             examples: true
+            tests: true
           - os: ubuntu-latest
             asset: linux-amd64
             shard: 1/3
+            tests: true
           - os: ubuntu-latest
             asset: linux-amd64
             shard: 2/3
+            tests: true
           - os: ubuntu-latest
             asset: linux-amd64
             shard: 3/3
+            tests: true
+          # The examples build on a runner of their own, so no shard waits on them.
+          - os: ubuntu-latest
+            asset: linux-amd64
+            shard: examples
             examples: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -114,6 +123,7 @@ jobs:
             tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-${{ strategy.job-index }}-
             tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-
       - name: tinygo test
+        if: matrix.tests
         # The slowest package runs in a few seconds; past three minutes, it
         # has hung.
         env:
