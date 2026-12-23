@@ -52,11 +52,10 @@ jobs:
         # examples on a fourth. macOS keeps one job: its runners are scarcer,
         # and it is quicker already.
         include:
-          # macos-15 rather than macos-latest: three runs in a row could not
-          # get a macos-latest arm64 runner for this job within 15 minutes.
-          # Its Xcode 16 SDK is also one TinyGo's bundled lld can read; see
-          # https/cgoflags_darwin_nw_tinygo.go for the Xcode 27 one.
-          - os: macos-15
+          # GitHub's macOS arm64 runners are sometimes not available within
+          # the 15 minutes a job waits for one ("not acquired by Runner"), on
+          # macos-latest and macos-15 alike; rerun the cancelled job.
+          - os: macos-latest
             asset: darwin-arm64
             shard: 1/1
             examples: true
