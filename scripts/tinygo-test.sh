@@ -9,6 +9,11 @@
 # TinyGo test binary ignores SIGALRM and never ends on its own; the script kills
 # it with SIGKILL and reports the package as hung.
 #
+# Tests run with -v, and the output is printed only for a package that fails
+# or hangs, with the passing tests left out. A crash in TinyGo is often a bare
+# SIGSEGV with no message, and a hang prints nothing at all, so the last
+# "=== RUN" line is how such a package names the test that died.
+#
 # Exits non-zero when any package fails or hangs, after running all of them.
 set -u
 
@@ -30,6 +35,11 @@ else
 	done < <(go list ./...)
 fi
 
+# show prints a failed package's -v output without the tests that passed.
+show() {
+	grep -Ev '^ *--- PASS' "$1" | sed 's/^/      /'
+}
+
 failed=()
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
@@ -37,7 +47,7 @@ for pkg in "${pkgs[@]}"; do
 	pkg=./${pkg#./}
 	[ "$pkg" = "./." ] && pkg=.
 	start=$(date +%s)
-	tinygo test "$pkg" >"$out" 2>&1 &
+	tinygo test -v "$pkg" >"$out" 2>&1 &
 	pid=$!
 	status=
 	while :; do
@@ -64,12 +74,12 @@ for pkg in "${pkgs[@]}"; do
 		;;
 	hung)
 		echo "HUNG  $pkg after ${limit}s"
-		cat "$out"
+		show "$out"
 		failed+=("$pkg (hung)")
 		;;
 	*)
 		echo "FAIL  $pkg (${took}s)"
-		cat "$out"
+		show "$out"
 		failed+=("$pkg")
 		;;
 	esac

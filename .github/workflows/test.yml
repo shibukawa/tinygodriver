@@ -28,6 +28,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -51,6 +52,7 @@ jobs:
           - os: ubuntu-latest
             asset: linux-amd64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -80,6 +82,10 @@ jobs:
           echo "$RUNNER_TEMP/tinygo/bin" >> "$GITHUB_PATH"
       - run: tinygo version
       - name: tinygo test
+        # The slowest package takes under a minute on a hosted runner; past
+        # three, it has hung.
+        env:
+          TINYGO_TEST_TIMEOUT: 180
         run: scripts/tinygo-test.sh
       - name: tinygo build examples
         shell: bash
