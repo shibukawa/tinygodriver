@@ -21,8 +21,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"net"
-
-	"github.com/shibukawa/tinygodriver/internal/syncx"
+	"sync"
 )
 
 // MySQLDriver is exported to make the driver directly accessible.
@@ -40,7 +39,7 @@ type DialFunc func(addr string) (net.Conn, error)
 type DialContextFunc func(ctx context.Context, addr string) (net.Conn, error)
 
 var (
-	dialsLock syncx.RWMutex // PETITWEB: see internal/syncx
+	dialsLock sync.RWMutex
 	dials     map[string]DialContextFunc
 )
 

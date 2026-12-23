@@ -10,14 +10,13 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-
-	"github.com/shibukawa/tinygodriver/internal/syncx"
+	"sync"
 )
 
 // ServeMux is an HTTP request multiplexer implementing the Go 1.22+ ServeMux
 // routing semantics documented by net/http.
 type ServeMux struct {
-	mu     syncx.RWMutex
+	mu     sync.RWMutex
 	routes []route
 
 	// trailingSlash records whether any registered pattern can exactly match a

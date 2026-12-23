@@ -8,12 +8,15 @@ facts:
   priority: must
   toolchain:
     go: '>=1.27, the module''s go directive'
-    tinygo: '>=0.42'
+    tinygo: '>=0.45'
+    tinygo_policy: >
+      TinyGo supports only its latest release, so the floor tracks that release rather than the oldest one
+      that still builds. Raised from 0.42 to 0.45 on 2026-12-23, which retired rule:tinygo-rwmutex-deadlock
     coupling: >
       the two floors move together and cannot be split. tinygo 0.41 refuses a go 1.27 toolchain outright
       with "requires go version 1.19 through 1.26", so a module on go 1.27 is unbuildable by every tinygo
-      before 0.42
-    bundled_llvm: 22.1.4 at tinygo 0.42, against 20.1.1 at 0.41
+      before 0.42, which stays the hard minimum for go 1.27 below the supported floor
+    bundled_llvm: 22.1.4 at tinygo 0.42 through 0.45, against 20.1.1 at 0.41
     verified_2026_09_02:
       host: >
         darwin/arm64. go test ./... and go test -tags force_tinygo_logic ./... both green on go1.27.0,

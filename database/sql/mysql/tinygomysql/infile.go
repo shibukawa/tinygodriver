@@ -13,15 +13,14 @@ import (
 	"io"
 	"os"
 	"strings"
-
-	"github.com/shibukawa/tinygodriver/internal/syncx"
+	"sync"
 )
 
 var (
 	fileRegister       map[string]struct{}
-	fileRegisterLock   syncx.RWMutex // PETITWEB: see internal/syncx
+	fileRegisterLock   sync.RWMutex
 	readerRegister     map[string]func() io.Reader
-	readerRegisterLock syncx.RWMutex // PETITWEB: see internal/syncx
+	readerRegisterLock sync.RWMutex
 )
 
 // RegisterLocalFile adds the given file to the file allowlist,

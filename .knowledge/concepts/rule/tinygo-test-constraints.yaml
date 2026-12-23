@@ -26,7 +26,8 @@ facts:
     websocket_TestConcurrentClients:
       status: >
         root cause found and fixed 2026-09-02, see rule:tinygo-rwmutex-deadlock. It was TinyGo's sync.RWMutex,
-        reached through netdev.Device.mu; netdev now uses internal/syncx.RWMutex. Kept here as the record
+        reached through netdev.Device.mu; netdev used internal/syncx.RWMutex until TinyGo 0.43 fixed the lock,
+        and is back on sync.RWMutex since the floor moved to 0.45. Kept here as the record
         of what the symptom looked like
       what: >
         16 clients x 50 echo round trips over real netdev sockets hangs forever, intermittently, under
