@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,14 +86,37 @@ func (s *stub) ops() []string {
 	return out
 }
 
-func newTestClient(t *testing.T, s *stub, opts ...Option) (*Client, *httptest.Server) {
+// nextPort is the last port newTestClient tried. The test picks the port
+// itself because a port-0 listener under TinyGo's netdev reports port 0 from
+// Addr, which makes httptest.NewServer's URL undialable there; see
+// rule:tinygo-test-constraints. A full run takes about 80 ports, and the next
+// range in use, httpserver's, starts at 19700.
+var nextPort int32 = 19300
+
+// newTestClient serves s on a loopback port and returns a client pointed at
+// it, with the package's default HTTP stack: net/http on standard Go, the
+// https package on TinyGo. It also returns the endpoint URL.
+func newTestClient(t *testing.T, s *stub, opts ...Option) (*Client, string) {
 	t.Helper()
-	server := httptest.NewServer(s)
-	t.Cleanup(server.Close)
+	var ln net.Listener
+	var endpoint string
+	for range 64 {
+		addr := "127.0.0.1:" + strconv.Itoa(int(atomic.AddInt32(&nextPort, 1)))
+		if l, err := net.Listen("tcp", addr); err == nil {
+			ln, endpoint = l, "http://"+addr
+			break
+		}
+	}
+	if ln == nil {
+		t.Fatalf("no free port from %d", nextPort)
+		return nil, ""
+	}
+	server := &http.Server{Handler: s}
+	go server.Serve(ln)
+	t.Cleanup(func() { server.Close() })
 
 	all := append([]Option{
-		WithEndpoint(server.URL),
-		WithHTTPClient(server.Client()),
+		WithEndpoint(endpoint),
 		WithTokenSource(google.StaticTokenSource(google.Token{
 			Value:  "test-token",
 			Expiry: time.Now().Add(time.Hour),
@@ -106,7 +131,7 @@ func newTestClient(t *testing.T, s *stub, opts ...Option) (*Client, *httptest.Se
 	t.Cleanup(func() { _ = client.Close() })
 	// Make backoff deterministic and instant.
 	client.randFloat = func() float64 { return 0 }
-	return client, server
+	return client, endpoint
 }
 
 func errorBody(status, message string) string {

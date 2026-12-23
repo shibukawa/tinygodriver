@@ -49,8 +49,8 @@ facts:
         `tinygo test ./websocket` that never prints a result; the last "=== RUN" line is TestConcurrentClients.
         Go ignores SIGALRM, so a perl/alarm deadline does not stop it; kill the test binary itself
       watch_out: >
-        two concurrent `tinygo test` runs of any package here collide on the fixed port ranges (19700,
-        19800, 19900) and fail spuriously. Run them one at a time
+        two concurrent `tinygo test` runs of any package here collide on the fixed port ranges (19300
+        nosql/datastore, 19700, 19800, 19900) and fail spuriously. Run them one at a time
   supported: t.Helper, t.Cleanup, t.Skip and subtests all work
   verify: >
     a suite that passes under `go test` and `go test -tags force_tinygo_logic` but panics under `tinygo
