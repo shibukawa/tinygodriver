@@ -32,7 +32,7 @@ func TestSumMatchesCryptoHMAC(t *testing.T) {
 func TestSumDoesNotAllocateForShortData(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	data := bytes.Repeat([]byte("x"), 300)
-	var sink [sha256.Size]byte
+	var sink [Size]byte
 	if allocs := testing.AllocsPerRun(100, func() { sink = Sum(key, data) }); allocs != 0 {
 		t.Fatalf("Sum allocated %.0f times for %d bytes of data", allocs, len(data))
 	}
