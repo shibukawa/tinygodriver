@@ -1,0 +1,91 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # TinyGo supports only its latest release, and so does this repository
+  # (requirement:platform-matrix). Bump the version and the digests together.
+  TINYGO_VERSION: 0.45.0
+  TINYGO_SHA256_LINUX_AMD64: a8557e525b8b125b02ca52b6ece5ec3bd9bda8e6d9a04321a3b3a9c5c82bc8a8
+  TINYGO_SHA256_DARWIN_ARM64: 3feb25a3f5c0a9f95351724bd587611ff80fba29a6e26100d777ff8fe5c513a7
+
+jobs:
+  go:
+    name: go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      - name: go test -tags force_tinygo_logic
+        run: go test -tags force_tinygo_logic ./...
+
+  tinygo:
+    name: tinygo (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: darwin-arm64
+          - os: ubuntu-latest
+            asset: linux-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install TinyGo
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          case "$ASSET" in
+            linux-amd64) want=$TINYGO_SHA256_LINUX_AMD64 ;;
+            darwin-arm64) want=$TINYGO_SHA256_DARWIN_ARM64 ;;
+          esac
+          dir=$RUNNER_TEMP/tinygo-dl
+          mkdir -p "$dir"
+          file=$dir/tinygo.tar.gz
+          curl -fsSL -o "$file" \
+            "https://github.com/tinygo-org/tinygo/releases/download/v${TINYGO_VERSION}/tinygo${TINYGO_VERSION}.${ASSET}.tar.gz"
+          got=$(shasum -a 256 "$file" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            echo "TinyGo archive digest mismatch: got $got, want $want" >&2
+            exit 1
+          fi
+          tar -xzf "$file" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/tinygo/bin" >> "$GITHUB_PATH"
+      - run: tinygo version
+      - name: tinygo test
+        run: scripts/tinygo-test.sh
+      - name: tinygo build examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          for d in examples/*/; do
+            echo "build $d"
+            tinygo build -o "$RUNNER_TEMP/$(basename "$d")" "./$d"
+          done
