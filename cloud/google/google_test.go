@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -326,7 +325,7 @@ func TestOAuth2Exchange(t *testing.T) {
 		grantType string
 		assertion string
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newLoopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			t.Errorf("parse form: %v", err)
 		}
@@ -380,7 +379,7 @@ func TestOAuth2RequiresScope(t *testing.T) {
 
 func TestMetadataTokenSource(t *testing.T) {
 	var gotFlavor string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newLoopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotFlavor = r.Header.Get("Metadata-Flavor")
 		fmt.Fprint(w, `{"access_token":"metadata-token","token_type":"Bearer","expires_in":1800}`)
 	}))
@@ -420,7 +419,7 @@ func TestTokenResponseRejection(t *testing.T) {
 }
 
 func TestTokenEndpointErrorIsReported(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newLoopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, `{"error":"invalid_grant"}`)
 	}))
