@@ -97,3 +97,60 @@ func TestCloseWakesBlockedRecv(t *testing.T) {
 		t.Fatal("Recv still blocked 5s after its connection was closed")
 	}
 }
+
+// Writing to a peer that has closed must fail with an error, not end the
+// process. The kernel raises SIGPIPE for it, and TinyGo installs no handler,
+// so the default disposition would kill the test binary without a message.
+// darwin turns it off per socket (SO_NOSIGPIPE), Linux per call (MSG_NOSIGNAL).
+func TestSendToClosedPeerFails(t *testing.T) {
+	d := New()
+	ln, err := d.Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+	if err != nil {
+		t.Fatalf("Socket: %v", err)
+	}
+	defer d.Close(ln)
+	if err := d.Bind(ln, loopback(0)); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := d.Listen(ln, 1); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	laddr, err := d.LocalAddr(ln)
+	if err != nil {
+		t.Fatalf("LocalAddr: %v", err)
+	}
+	accepted := make(chan int, 1)
+	go func() {
+		nfd, _, err := d.Accept(ln)
+		if err != nil {
+			accepted <- -1
+			return
+		}
+		accepted <- nfd
+	}()
+	client, err := d.Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+	if err != nil {
+		t.Fatalf("Socket: %v", err)
+	}
+	defer d.Close(client)
+	if err := d.Connect(client, "", laddr); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	conn := <-accepted
+	if conn < 0 {
+		t.Fatal("Accept failed")
+	}
+	d.Close(conn)
+
+	// The first writes can still succeed into the send buffer; the peer's RST
+	// makes a later one fail with EPIPE, which is where SIGPIPE would fire.
+	buf := make([]byte, 64<<10)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := d.Send(client, buf, 0, time.Time{}); err != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Send to a closed peer kept succeeding for 5s")
+}

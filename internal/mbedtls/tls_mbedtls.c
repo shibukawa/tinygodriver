@@ -42,24 +42,30 @@ static long rsys(long n, long a, long b, long c, long d) {
 	register long x1 __asm__("x1") = b;
 	register long x2 __asm__("x2") = c;
 	register long x3 __asm__("x3") = d;
+	/* Zero, so sendto sees no destination address. */
+	register long x4 __asm__("x4") = 0;
+	register long x5 __asm__("x5") = 0;
 	__asm__ volatile("svc 0"
 	                 : "+r"(x0)
-	                 : "r"(x8), "r"(x1), "r"(x2), "r"(x3)
+	                 : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
 	                 : "memory", "cc");
 	return x0;
 }
-enum { SYS_read_n = 63, SYS_write_n = 64, SYS_ppoll_n = 73, SYS_getrandom_n = 278 };
+enum { SYS_read_n = 63, SYS_sendto_n = 206, SYS_ppoll_n = 73, SYS_getrandom_n = 278 };
 #elif defined(__x86_64__)
 static long rsys(long n, long a, long b, long c, long d) {
 	register long r10 __asm__("r10") = d;
+	/* Zero, so sendto sees no destination address. */
+	register long r8 __asm__("r8") = 0;
+	register long r9 __asm__("r9") = 0;
 	long r;
 	__asm__ volatile("syscall"
 	                 : "=a"(r)
-	                 : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10)
+	                 : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
 	                 : "rcx", "r11", "memory", "cc");
 	return r;
 }
-enum { SYS_read_n = 0, SYS_write_n = 1, SYS_ppoll_n = 271, SYS_getrandom_n = 318 };
+enum { SYS_read_n = 0, SYS_sendto_n = 44, SYS_ppoll_n = 271, SYS_getrandom_n = 318 };
 #else
 #error "unsupported architecture for the mbedTLS backend"
 #endif
@@ -82,8 +88,13 @@ static long plat_read(int fd, void *buf, unsigned long n) {
 	return rsys(SYS_read_n, fd, (long)buf, (long)n, 0);
 }
 
+/* send with MSG_NOSIGNAL rather than write: a write to a peer that has gone
+ * raises SIGPIPE, and TinyGo installs no handler for it, so the default
+ * disposition would end the process. darwin sockets get SO_NOSIGPIPE from
+ * netdev instead; Linux has no such socket option. */
+#define MSG_NOSIGNAL_N 0x4000
 static long plat_write(int fd, const void *buf, unsigned long n) {
-	return rsys(SYS_write_n, fd, (long)buf, (long)n, 0);
+	return rsys(SYS_sendto_n, fd, (long)buf, (long)n, MSG_NOSIGNAL_N);
 }
 
 /* Returns 0 when ready, -1 on timeout. deadline_ns of 0 waits indefinitely. */

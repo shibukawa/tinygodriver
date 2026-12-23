@@ -30,7 +30,7 @@ static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f)
 enum {
 	SYS_close = 57, SYS_read = 63, SYS_write = 64, SYS_pselect6 = 72,
 	SYS_socket = 198, SYS_bind = 200, SYS_listen = 201, SYS_accept = 202,
-	SYS_connect = 203, SYS_getsockname = 204, SYS_setsockopt = 208,
+	SYS_connect = 203, SYS_getsockname = 204, SYS_sendto = 206, SYS_setsockopt = 208,
 	SYS_shutdown = 210
 };
 #elif defined(__x86_64__)
@@ -44,7 +44,7 @@ static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f)
 }
 enum {
 	SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_select = 23,
-	SYS_socket = 41, SYS_connect = 42, SYS_accept = 43, SYS_bind = 49,
+	SYS_socket = 41, SYS_connect = 42, SYS_accept = 43, SYS_sendto = 44, SYS_bind = 49,
 	SYS_shutdown = 48, SYS_listen = 50, SYS_getsockname = 51, SYS_setsockopt = 54
 };
 #else
@@ -59,7 +59,12 @@ static long h_connect(int fd, void *a, unsigned n) { return raw_syscall6(SYS_con
 static long h_setsockopt(int fd, int l, int o, void *v, unsigned n) { return raw_syscall6(SYS_setsockopt, fd, l, o, (long)v, n, 0); }
 static long h_getsockname(int fd, void *a, unsigned *n) { return raw_syscall6(SYS_getsockname, fd, (long)a, (long)n, 0, 0, 0); }
 static long h_read(int fd, void *b, unsigned long n) { return raw_syscall6(SYS_read, fd, (long)b, n, 0, 0, 0); }
-static long h_write(int fd, void *b, unsigned long n) { return raw_syscall6(SYS_write, fd, (long)b, n, 0, 0, 0); }
+// h_send is send(2) with MSG_NOSIGNAL rather than write(2): a write to a peer
+// that has gone raises SIGPIPE, and TinyGo installs no handler for it, so the
+// default disposition ends the process. darwin sockets get SO_NOSIGPIPE
+// instead (sysSetNoSigPipe there); Linux has no such socket option.
+#define NETDEV_MSG_NOSIGNAL 0x4000
+static long h_send(int fd, void *b, unsigned long n) { return raw_syscall6(SYS_sendto, fd, (long)b, n, NETDEV_MSG_NOSIGNAL, 0, 0); }
 static long h_shutdown(int fd, int how) { return raw_syscall6(SYS_shutdown, fd, how, 0, 0, 0, 0); }
 static long h_close(int fd) { return raw_syscall6(SYS_close, fd, 0, 0, 0, 0, 0); }
 
@@ -297,7 +302,7 @@ func sysClose(fd int) error {
 
 func sysSend(fd int, buf []byte, flags int) (int, error) {
 	for {
-		n, e := sysres(C.h_write(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
+		n, e := sysres(C.h_send(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
 		if n >= 0 {
 			return n, nil
 		}
