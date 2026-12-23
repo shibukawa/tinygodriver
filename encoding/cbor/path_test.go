@@ -169,14 +169,16 @@ func TestALongKeyIsTruncatedInTheRoute(t *testing.T) {
 }
 
 // The default nesting bound exists so that input this deep is refused rather
-// than exhausting the stack. Measured, TinyGo faults at roughly forty-seven
-// thousand levels on an 8 MiB stack, with a bare SIGSEGV and no message.
+// than exhausting the stack. It differs per compiler (nesting_std.go,
+// nesting_tinygo.go); TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine checks
+// that it fits the stack, and this test that it is still a net rather than a
+// budget, and that it refuses.
 func TestTheDefaultNestingBoundIsAStackSafetyNet(t *testing.T) {
-	if defaultMaxNestedLevels < 1000 {
+	if defaultMaxNestedLevels < 32 {
 		t.Fatalf("defaultMaxNestedLevels = %d, want a safety net rather than a budget", defaultMaxNestedLevels)
 	}
 	if defaultMaxNestedLevels > 20000 {
-		t.Fatalf("defaultMaxNestedLevels = %d, want it well short of where TinyGo faults", defaultMaxNestedLevels)
+		t.Fatalf("defaultMaxNestedLevels = %d, want it well short of where the stack runs out", defaultMaxNestedLevels)
 	}
 	for _, depth := range []int{defaultMaxNestedLevels - 1, defaultMaxNestedLevels + 1, 100000} {
 		r, err := NewReader(nestedArrays(depth), DecoderOptions{MaxInputBytes: 1 << 30})

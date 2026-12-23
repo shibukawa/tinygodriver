@@ -3,6 +3,7 @@ package cbor
 import (
 	"bytes"
 	"errors"
+	"io"
 	"testing"
 )
 
@@ -91,9 +92,9 @@ func TestTheHeaderAPILeavesNestingToTheCaller(t *testing.T) {
 
 	// And the boundary the documentation points untrusted input at does refuse,
 	// once it is narrowed to something a schema would meet. The profile default
-	// is a stack safety net, so it accepts this depth on purpose.
-	if err := wireProfile.Validate(data, defaultOpts()); err != nil {
-		t.Errorf("the wire profile = %v, want 1000 levels accepted under the default safety net", err)
+	// is a stack safety net, so it accepts anything short of it on purpose.
+	if err := wireProfile.Validate(nestedArrays(defaultMaxNestedLevels-1), defaultOpts()); err != nil {
+		t.Errorf("the wire profile = %v, want %d levels accepted under the default safety net", err, defaultMaxNestedLevels-1)
 	}
 	if err := wireProfile.Validate(data, DecoderOptions{MaxNestedLevels: 4}); !errors.Is(err, ErrLimitExceeded) {
 		t.Errorf("a narrowed wire profile = %v, want ErrLimitExceeded", err)
@@ -231,4 +232,80 @@ func TestForeignTypesComposeAtDepth(t *testing.T) {
 	}); allocs != 0 {
 		t.Errorf("decoding three levels allocated %v times, want 0", allocs)
 	}
+}
+
+// Every recursive walk in the package has to survive the default depth on a
+// goroutine of its own, which is where a server handler runs it, with stack
+// already spent below it by the caller. Under TinyGo the stack is fixed and its
+// exhaustion is a bare SIGSEGV that ends the test binary, so a default that is
+// too large shows up here as a crash rather than a failure. That is what the
+// old shared default of 10000 did; see nesting_tinygo.go.
+func TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine(t *testing.T) {
+	deep := nestedArrays(defaultMaxNestedLevels - 1)
+	tooDeep := nestedArrays(defaultMaxNestedLevels + 1)
+	walks := []struct {
+		name string
+		run  func(data []byte) error
+	}{
+		{"Profile.Validate", func(data []byte) error {
+			return Canonical().Validate(data, DecoderOptions{})
+		}},
+		{"Reader.Skip", func(data []byte) error {
+			r, err := NewReader(data, DecoderOptions{})
+			if err != nil {
+				return err
+			}
+			return r.Skip()
+		}},
+		{"Decoder.ReadRaw", func(data []byte) error {
+			d, err := NewDecoder(bytes.NewReader(data), DecoderOptions{})
+			if err != nil {
+				return err
+			}
+			_, err = d.ReadRaw()
+			return err
+		}},
+		{"Encoder.WriteRaw", func(data []byte) error {
+			e, err := NewEncoder(io.Discard, EncoderOptions{})
+			if err != nil {
+				return err
+			}
+			return e.WriteRaw(data)
+		}},
+		{"canonicalizeKey", func(data []byte) error {
+			_, err := canonicalizeKey(nil, data, defaultMaxNestedLevels)
+			return err
+		}},
+	}
+	for _, w := range walks {
+		if err := onBusyGoroutine(func() error { return w.run(deep) }); err != nil {
+			t.Errorf("%s at %d levels = %v, want it accepted", w.name, defaultMaxNestedLevels-1, err)
+		}
+		if err := onBusyGoroutine(func() error { return w.run(tooDeep) }); !errors.Is(err, ErrLimitExceeded) {
+			t.Errorf("%s at %d levels = %v, want ErrLimitExceeded", w.name, defaultMaxNestedLevels+1, err)
+		}
+	}
+}
+
+// onBusyGoroutine runs fn on a new goroutine after spending about 16 KiB of
+// that goroutine's stack, standing in for the frames of whatever calls the
+// codec.
+func onBusyGoroutine(fn func() error) error {
+	done := make(chan error)
+	go func() { done <- spendStack(32, fn) }()
+	return <-done
+}
+
+//go:noinline
+func spendStack(frames int, fn func() error) error {
+	var pad [512]byte
+	pad[frames%len(pad)] = byte(frames)
+	if frames == 0 {
+		return fn()
+	}
+	err := spendStack(frames-1, fn)
+	if pad[frames%len(pad)] != byte(frames) {
+		panic("unreachable")
+	}
+	return err
 }

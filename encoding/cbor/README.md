@@ -81,21 +81,28 @@ field sits.
 
 ### How deep is deep
 
-`MaxNestedLevels` defaults to 10000 — the same number `encoding/json` uses, and
-for the same reason. It is a **stack safety net, not a budget**: both profiles
-take it, and no schema should ever meet it.
+`MaxNestedLevels` defaults to 10000 on standard Go — the same number
+`encoding/json` uses, and for the same reason — and to **64 on TinyGo**. It is a
+**stack safety net, not a budget**: both profiles take it, and no schema should
+ever meet it.
 
 The net is not optional here. Every walk in this package recurses, and measured
 on darwin/arm64:
 
 | | survives | fails at | how |
 |---|---|---|---|
-| host Go | ~1,000,000 levels | ~2,000,000 | `fatal error: stack overflow` |
-| **TinyGo** | ~46,500 levels | ~47,000 | **bare SIGSEGV, no message** |
+| host Go, any goroutine | ~1,000,000 levels | ~2,000,000 | `fatal error: stack overflow` |
+| TinyGo, main goroutine (8 MB) | ~46,500 levels | ~47,000 | **bare SIGSEGV, no message** |
+| **TinyGo, any other goroutine** | **116 levels** | **117** | **bare SIGSEGV, no message** |
 
-TinyGo does not detect stack exhaustion. That is why a limit exists even though
-a caller should never see it. About 180 bytes of stack go per level, so a target
-with a small stack wants a smaller number.
+TinyGo does not detect stack exhaustion, and its goroutine stacks are fixed in
+size. The last row is the duplicate-key check, the deepest walk per level; the
+others die between 209 (`Decoder.ReadRaw`, `Encoder.WriteRaw`) and 440
+(`Reader.Skip`) levels. Real calls mostly run on such a goroutine — a server
+handler does — so the 10000 that both compilers used to share let a few hundred
+bytes of nested arrays crash a TinyGo process. 64 leaves room for the caller's
+own frames, and `TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine` holds it to
+that. A target built with a smaller `-stack-size` wants a smaller number still.
 
 Narrow it deliberately if you want a structural check on a known schema:
 
