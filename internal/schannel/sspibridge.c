@@ -150,6 +150,9 @@ typedef struct {
 typedef struct {
 	PCCERT_CONTEXT cert;
 	NCRYPT_PROV_HANDLE prov;
+	// The name the private key is stored under while the credential lives;
+	// https_sc_clientcert_free deletes it. See https_sc_clientcert_new.
+	WCHAR keyname[64];
 } sc_clientcert;
 
 typedef struct {
@@ -332,6 +335,13 @@ static int unwrap_pkcs8(const void *der, int len, BYTE **out, DWORD *outlen) {
 	return 0;
 }
 
+// Deletes the stored key that https_sc_clientcert_new created, if there is one.
+static void delete_named_key(NCRYPT_PROV_HANDLE prov, const WCHAR *name) {
+	if (name[0] == 0) return;
+	NCRYPT_KEY_HANDLE k = 0;
+	if (NCryptOpenKey(prov, &k, name, 0, 0) == ERROR_SUCCESS) NCryptDeleteKey(k, 0);
+}
+
 int https_sc_clientcert_new(const void *cert_der, int cert_len,
                             const void *key_der, int key_len, int key_pkcs8,
                             uintptr_t *out, int *status) {
@@ -368,10 +378,7 @@ int https_sc_clientcert_new(const void *cert_der, int cert_len,
 	}
 
 	// CryptDecodeObjectEx produces a legacy CAPI PRIVATEKEYBLOB, which CNG
-	// accepts under LEGACY_RSAPRIVATE_BLOB. Going through CNG rather than
-	// CryptAcquireContext is what keeps the key ephemeral: the legacy API has
-	// no way to import a private key without naming a key container, and a
-	// named container is a file in the user's profile.
+	// accepts under LEGACY_RSAPRIVATE_BLOB.
 	BYTE *blob = NULL;
 	DWORD bloblen = 0;
 	BOOL ok = CryptDecodeObjectEx(X509_ASN_ENCODING, PKCS_RSA_PRIVATE_KEY,
@@ -393,12 +400,47 @@ int https_sc_clientcert_new(const void *cert_der, int cert_len,
 		return HTTPS_SC_ERR_CLIENT_CERT;
 	}
 
-	// No NCRYPT_PERSIST_FLAG: the key exists only for this process.
+	sc_clientcert *cc = (sc_clientcert *)calloc(1, sizeof(sc_clientcert));
+	if (cc == NULL) {
+		LocalFree(blob);
+		CertFreeCertificateContext(cert);
+		NCryptFreeObject(prov);
+		return HTTPS_SC_ERR_ALLOC;
+	}
+
+	// The key has to be a named one. Schannel does its private-key work in
+	// LSASS, not in this process, and finds the key through the certificate's
+	// CERT_KEY_PROV_INFO_PROP_ID: provider and key name. An ephemeral key,
+	// imported with no name, exists only in this process, so LSASS cannot
+	// open it and the handshake failed with SEC_E_UNKNOWN_CREDENTIALS as soon
+	// as the server asked for a certificate. Measured on windows-latest: the
+	// ephemeral import, and a PFX re-import with PKCS12_NO_PERSIST_KEY (with or
+	// without PKCS12_ALWAYS_CNG_KSP), all fail that way; a named key passes.
+	//
+	// A named key is persisted by the provider, as a file in the user's
+	// profile. It lives only as long as this credential: the name is unique to
+	// the process and the call, and https_sc_clientcert_free deletes the key.
+	// A process that dies without freeing the credential leaves the file
+	// behind, under a name starting "tinygodriver-".
+	static LONG counter;
+	wsprintfW(cc->keyname, L"tinygodriver-%lu-%lu-%ld",
+	          (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount(),
+	          (long)InterlockedIncrement(&counter));
+	NCryptBuffer name;
+	name.cbBuffer = (ULONG)((lstrlenW(cc->keyname) + 1) * sizeof(WCHAR));
+	name.BufferType = NCRYPTBUFFER_PKCS_KEY_NAME;
+	name.pvBuffer = cc->keyname;
+	NCryptBufferDesc params;
+	params.ulVersion = NCRYPTBUFFER_VERSION;
+	params.cBuffers = 1;
+	params.pBuffers = &name;
+
 	NCRYPT_KEY_HANDLE key = 0;
-	ss = NCryptImportKey(prov, 0, LEGACY_RSAPRIVATE_BLOB, NULL, &key, blob,
-	                     bloblen, 0);
+	ss = NCryptImportKey(prov, 0, LEGACY_RSAPRIVATE_BLOB, &params, &key, blob,
+	                     bloblen, NCRYPT_OVERWRITE_KEY_FLAG);
 	LocalFree(blob);
 	if (ss != ERROR_SUCCESS) {
+		free(cc);
 		NCryptFreeObject(prov);
 		CertFreeCertificateContext(cert);
 		*status = (int)ss;
@@ -406,23 +448,32 @@ int https_sc_clientcert_new(const void *cert_der, int cert_len,
 	}
 
 	// The certificate context takes ownership of the key handle, and
-	// INHIBIT_PERSIST keeps the association out of any store on disk.
+	// INHIBIT_PERSIST keeps both associations out of any certificate store.
 	if (!CertSetCertificateContextProperty(cert, CERT_NCRYPT_KEY_HANDLE_PROP_ID,
 	                                       CERT_SET_PROPERTY_INHIBIT_PERSIST_FLAG,
 	                                       &key)) {
 		*status = (int)GetLastError();
-		NCryptFreeObject(key);
+		NCryptDeleteKey(key, 0); // deletes the stored key and frees the handle
+		free(cc);
 		NCryptFreeObject(prov);
 		CertFreeCertificateContext(cert);
 		return HTTPS_SC_ERR_CLIENT_CERT;
 	}
-
-	sc_clientcert *cc = (sc_clientcert *)calloc(1, sizeof(sc_clientcert));
-	if (cc == NULL) {
-		CertFreeCertificateContext(cert); // frees the key with it
+	CRYPT_KEY_PROV_INFO info;
+	memset(&info, 0, sizeof(info));
+	info.pwszContainerName = cc->keyname;
+	info.pwszProvName = (LPWSTR)MS_KEY_STORAGE_PROVIDER;
+	if (!CertSetCertificateContextProperty(cert, CERT_KEY_PROV_INFO_PROP_ID,
+	                                       CERT_SET_PROPERTY_INHIBIT_PERSIST_FLAG,
+	                                       &info)) {
+		*status = (int)GetLastError();
+		CertFreeCertificateContext(cert); // frees the key handle with it
+		delete_named_key(prov, cc->keyname);
+		free(cc);
 		NCryptFreeObject(prov);
-		return HTTPS_SC_ERR_ALLOC;
+		return HTTPS_SC_ERR_CLIENT_CERT;
 	}
+
 	cc->cert = cert;
 	cc->prov = prov;
 	*out = (uintptr_t)cc;
@@ -433,7 +484,10 @@ void https_sc_clientcert_free(uintptr_t handle) {
 	sc_clientcert *cc = (sc_clientcert *)handle;
 	if (cc == NULL) return;
 	if (cc->cert != NULL) CertFreeCertificateContext(cc->cert);
-	if (cc->prov != 0) NCryptFreeObject(cc->prov);
+	if (cc->prov != 0) {
+		delete_named_key(cc->prov, cc->keyname);
+		NCryptFreeObject(cc->prov);
+	}
 	free(cc);
 }
 

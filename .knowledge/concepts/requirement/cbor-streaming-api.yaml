@@ -29,6 +29,17 @@ facts:
     pinned: >
       TestTheHeaderAPILeavesNestingToTheCaller asserts the asymmetry in both directions, so it cannot
       drift into being true by accident or false by omission
+    default_per_compiler: >
+      10000 on standard Go, 32 on TinyGo (nesting_std.go, nesting_tinygo.go), changed 2026-12-23. 64 was
+      tried first and fitted darwin/arm64, but the package's tinygo test binary died without a message
+      on linux/amd64 in CI, whose frames are larger; the hosted default stack is 64 KiB on both. TinyGo
+      goroutine stacks are fixed and their exhaustion is a bare SIGSEGV; measured under tinygo 0.45.0
+      darwin/arm64 on a fresh goroutine, canonicalizeKey died at 117 levels, Decoder.ReadRaw and
+      Encoder.WriteRaw at 209, Profile.Validate at 343 and Reader.Skip at 440. The shared 10000 had been
+      measured on the 8 MB main goroutine, so a few hundred bytes of nested arrays crashed a TinyGo
+      server handler. Found when tinygo test first ran TestTheHeaderAPILeavesNestingToTheCaller on a
+      goroutine. TestEveryWalkSurvivesTheDefaultDepthOnAGoroutine runs every walk at the default depth on
+      a goroutine with 16 KiB already spent, and crashes the test binary if the default outgrows the stack
   priority: must
   evidence_of_the_current_shape:
     encoder_never_emitted_production_bytes: >

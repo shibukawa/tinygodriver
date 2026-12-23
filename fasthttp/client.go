@@ -12,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/shibukawa/tinygodriver/internal/syncx"
 )
 
 // Do performs the given http request and fills the given http response.
@@ -331,7 +329,7 @@ type Client struct {
 	// Connection pool strategy. Can be either LIFO or FIFO (default).
 	ConnPoolStrategy ConnPoolStrategyType
 
-	mLock syncx.RWMutex // PETITWEB: sync.RWMutex deadlocks on TinyGo, see internal/syncx
+	mLock sync.RWMutex
 	mOnce sync.Once
 
 	// NoDefaultUserAgentHeader when set to true, causes the default

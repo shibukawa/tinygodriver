@@ -233,20 +233,18 @@ nothing inside fasthttp reaches any of it.
 one that never returns it, so that `errors.Is` against it compiles under every
 tag combination.
 
-## 8. `sync.RWMutex` becomes `internal/syncx.RWMutex`
+## Retired at TinyGo 0.45: `internal/syncx.RWMutex`
 
-TinyGo's `sync.RWMutex` (through at least 0.42) deadlocks whenever a reader
-arrives while a writer is waiting for the existing readers to drain; see
-`internal/syncx` for the mechanism and upstream `tinygo-org/tinygo#5630` for
-the fix. `HostClient.mLock` is exactly that shape — every request read-locks
-it and the first request to a new host write-locks it — so it is swapped for
-the shim, which is `sync.RWMutex` on standard Go and a plain mutex on TinyGo.
+Through TinyGo 0.42, `sync.RWMutex` deadlocked whenever a reader arrived while
+a writer was waiting for the existing readers to drain, and `HostClient.mLock`
+is exactly that shape. The fork swapped it, together with the locks in
+`lbclient.go` and the two `fasthttputil` files, for `internal/syncx.RWMutex`, a
+plain mutex on TinyGo.
 
-`lbclient.go` and the two `fasthttputil` files follow so that the policy test
-in `internal/syncx` (`TestNoStdRWMutexOnTinyGoPath`) stays green; their
-writers are rare, but a plain mutex costs nothing around a field read. Each
-site is a one-line type change plus the import, appended as its own group at
-the end of the block so gofmt leaves it in place.
+TinyGo fixed the lock in 0.43 (commit 2793459cff, "sync: hand the RWMutex over
+instead of a re-test of the reader count"), and the repository's floor is now
+0.45, so the four patches and `internal/syncx` itself are gone. All four files
+are upstream's own again; three of them are byte-identical to v1.76.0.
 
 ## Retired at v1.76.0: SIMD header-value validation
 

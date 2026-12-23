@@ -61,6 +61,7 @@ LOCAL_FILES = {
     "compat_test.go",
     "compat_std_test.go",
     "compat_tinygo_test.go",
+    "proxy_tunnel_test.go",
 }
 
 
@@ -261,6 +262,18 @@ PATCHES = {
             "//go:build !tinygo\n\n"
             "package websocket",
             1,
+        ),
+        # TestProxyDial and TestProxyAuthorizationDial answer CONNECT with a
+        # bare 200 and expect the next request on the same connection, which
+        # net/http no longer allows. tunnelCONNECT, in proxy_tunnel_test.go,
+        # tunnels to the server instead; see PATCHES.md.
+        (
+            "\t\t\t\tconnect = true\n\t\t\t\tw.WriteHeader(http.StatusOK)\n\t\t\t\treturn\n",
+            "\t\t\t\tconnect = true\n"
+            "\t\t\t\t// PETITWEB: was w.WriteHeader(http.StatusOK); see PATCHES.md.\n"
+            "\t\t\t\ttunnelCONNECT(t, w, s.Server.Listener.Addr().String())\n"
+            "\t\t\t\treturn\n",
+            2,
         ),
     ],
     # Upstream tests removed by the repository on 2026-09-12 (commit 13a89f2,

@@ -10,8 +10,15 @@ facts:
   per_platform:
     linux:
       mechanism: raw_syscall6 returns -errno in the result register
-      handling: syscall_result maps [-4095,-1] to -1 and stores netdev_errno
+      handling: >
+        the h_* wrappers return the raw result and Go's sysres maps [-4095,-1] to (-1, errno). Until
+        2026-12-23 syscall_result stored the code in a static netdev_errno instead
       status: correct
+    no_shared_errno_2026_12_23: >
+      both platforms kept the code in one static int, netdev_errno, shared by every thread. Under the
+      threads scheduler another goroutine's syscall could overwrite it between a failure and the read, so a
+      failure could be reported as another thread's EINTR or as no code at all. The code now travels in the
+      return value (sysres on both), and nothing is shared
     darwin:
       mechanism: svc
       fixed_2026_07_28: >

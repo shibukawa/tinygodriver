@@ -149,6 +149,23 @@ reuses: an implementation detail rather than behaviour. Removing it also drops
 the imports that only it used. Both edits are anchored on the exact upstream
 text, so an upstream change to either test fails the vendor run.
 
+## 6. `client_server_test.go` — a real tunnel for the proxy tests
+
+`TestProxyDial` and `TestProxyAuthorizationDial` make the test server its own
+proxy. Upstream's handler answers `CONNECT` with a bare `WriteHeader(200)` and
+returns, expecting the WebSocket request to arrive next on the same connection.
+Current `net/http` closes the connection after any `CONNECT` a handler answers
+without hijacking ("Don't reuse a connection after a CONNECT, even if we reject
+it", `server.go`), so the dial read EOF and both tests failed on every host-Go
+run. Upstream v1.5.12 still has the shortcut.
+
+Both handlers now call `tunnelCONNECT`, in the hand-written
+`proxy_tunnel_test.go`, which hijacks, dials the server's own listener, replies
+200 and copies bytes both ways — what a proxy does. The tests still check what
+they checked before: that the dialer sends `CONNECT` first, with
+`Proxy-Authorization` in the second test. One vendor.py replacement, anchored
+on the two identical upstream blocks with an expected count of 2.
+
 ## Not patched, worth knowing
 
 - `FastHTTPUpgrader.responseError` sets `Sec-Websocket-Version: 13` and then

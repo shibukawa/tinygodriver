@@ -185,7 +185,8 @@ func TestProxyDial(t *testing.T) {
 		func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodConnect {
 				connect = true
-				w.WriteHeader(http.StatusOK)
+				// PETITWEB: was w.WriteHeader(http.StatusOK); see PATCHES.md.
+				tunnelCONNECT(t, w, s.Server.Listener.Addr().String())
 				return
 			}
 
@@ -225,7 +226,8 @@ func TestProxyAuthorizationDial(t *testing.T) {
 			expectedProxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("username:password"))
 			if r.Method == http.MethodConnect && proxyAuth == expectedProxyAuth {
 				connect = true
-				w.WriteHeader(http.StatusOK)
+				// PETITWEB: was w.WriteHeader(http.StatusOK); see PATCHES.md.
+				tunnelCONNECT(t, w, s.Server.Listener.Addr().String())
 				return
 			}
 

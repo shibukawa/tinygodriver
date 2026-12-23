@@ -2,10 +2,19 @@ id: rule:tinygo-rwmutex-deadlock
 type: rule
 title: No sync.RWMutex on the TinyGo Path
 summary: >-
-  TinyGo's `sync.RWMutex` (through at least 0.42) deadlocks whenever a reader arrives while a writer is
-  waiting for the existing readers to drain, so every lock a TinyGo build can reach uses `internal/syncx.RWMutex`,
-  which is the standard type on standard Go and a plain mutex on TinyGo.
+  Retired 2026-12-23. TinyGo's `sync.RWMutex` (0.42 and earlier) deadlocked whenever a reader arrived while
+  a writer was waiting for the existing readers to drain, so every lock a TinyGo build could reach used
+  `internal/syncx.RWMutex`, a plain mutex on TinyGo. TinyGo 0.43 fixed the lock and the floor is now 0.45,
+  so the shim is deleted and every site is `sync.RWMutex` again.
 facts:
+  state: retired 2026-12-23; internal/syncx deleted
+  retired_2026_12_23: >
+    TestUpstreamRWMutexStillDeadlocks failed under tinygo 0.45.0 darwin/arm64 (LLVM 22.1.4), 6 of 6 runs,
+    which is the signal it was written to give. fourStep and TestRWMutexStress against the stock
+    sync.RWMutex passed 11 of 11. The fix is tinygo commit 2793459cff, first released in 0.43.0; #5630
+    itself was closed unmerged. With the floor at 0.45 (requirement:platform-matrix) the shim, its
+    policy test and the four fasthttp vendor.py patches were deleted rather than aliased, so the
+    vendored forks are upstream text again
   scope: every non-test file a `-tags tinygo` build compiles, on darwin, linux and windows
   measured: 2026-09-02, tinygo 0.42.0 darwin/arm64, scheduler threads
   mechanism: >
@@ -29,7 +38,8 @@ facts:
   - websocket TestConcurrentClients, the original symptom: 5 of 16 hung, see rule:tinygo-test-constraints
   upstream: >
     tinygo-org/tinygo#5630 "sync: hand the RWMutex over instead of a re-test of the reader count", open
-    as of 2026-09-02. Not in 0.42
+    as of 2026-09-02. Not in 0.42. Closed unmerged later; the same change landed as commit 2793459cff
+    and shipped in 0.43.0
   what_was_at_risk:
     netdev.Device.mu: get() on every Send/Recv against Socket/Accept/Close; the hang
     netdev sessionMu (darwin, windows): every TLS Send/Recv against each connect and close
@@ -39,7 +49,7 @@ facts:
     tinygomysql serverPubKeyLock: authentication against the key cache
     registration_only: httpmux, http.ServeMux, tinygomysql dial and TLS registries; safe in practice,
       swapped anyway
-  rules:
+  rules_while_active:
   - >-
     declare read-mostly locks as internal/syncx.RWMutex, never sync.RWMutex, in any file a tinygo build
     compiles

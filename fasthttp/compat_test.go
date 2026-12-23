@@ -316,7 +316,18 @@ func TestFSHandler(t *testing.T) {
 		return
 	}
 
-	addr, stop := serve(t, FSHandler(dir, 0))
+	// FSHandler(dir, 0), but with SkipCache: the cache keeps data.bin open
+	// for FSHandlerCacheDuration after the test, and Windows cannot remove an
+	// open file, so t.TempDir's cleanup failed there. The copy path this test
+	// is for is the same either way.
+	fs := &FS{
+		Root:               dir,
+		IndexNames:         []string{"index.html"},
+		GenerateIndexPages: true,
+		AcceptByteRange:    true,
+		SkipCache:          true,
+	}
+	addr, stop := serve(t, fs.NewRequestHandler())
 	if addr == "" {
 		return
 	}

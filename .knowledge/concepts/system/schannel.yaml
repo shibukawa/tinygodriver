@@ -6,9 +6,11 @@ summary: >-
 facts:
   state: implemented
   state_note: >
-    cross-compiles, links and vets for windows/amd64. Partially exercised under wine 11: handshake, record
-    I/O, STARTTLS upgrade and every rejection path pass; custom-anchor acceptance and client certificates
-    are blocked by wine stubs, not by this code. Never run on Windows. See requirement:windows-tinygo-feasibility.
+    cross-compiles, links and vets for windows/amd64. Since 2026-12-23 the whole https suite runs on real
+    Windows in CI (windows-latest, host go -tags force_tinygo_logic, which drives this C code): handshake,
+    record I/O, STARTTLS, custom-anchor acceptance, every rejection path and client certificates all pass.
+    That first run found the client-certificate path broken; see client_cert. TinyGo itself is not run on
+    Windows. See requirement:windows-tinygo-feasibility.
   platform: windows
   model: buffer_transform
   language: c, called from go via cgo
@@ -95,12 +97,18 @@ facts:
   client_cert:
     supported: RSA only
     how: >-
-      CryptDecodeObjectEx to a legacy CAPI blob, NCryptImportKey as an ephemeral CNG key, CertSetCertificateContextProperty
-      CERT_NCRYPT_KEY_HANDLE_PROP_ID
-    why_ephemeral: >
-      the legacy CryptAcquireContext path cannot import a private key without naming a key container,
-      and a named container is a file in the user's profile. CNG import with no persist flag leaves nothing
-      behind.
+      CryptDecodeObjectEx to a legacy CAPI blob, NCryptImportKey into MS_KEY_STORAGE_PROVIDER under a
+      name unique to the credential (NCRYPTBUFFER_PKCS_KEY_NAME), then CertSetCertificateContextProperty
+      with both CERT_NCRYPT_KEY_HANDLE_PROP_ID and CERT_KEY_PROV_INFO_PROP_ID; https_sc_clientcert_free
+      deletes the key
+    why_named: >
+      Schannel does private-key work in LSASS and finds the key through CERT_KEY_PROV_INFO_PROP_ID, so it
+      has to be able to open it by name. The original ephemeral import (no name, no persist flag) failed
+      every mTLS handshake on real Windows with SEC_E_UNKNOWN_CREDENTIALS 0x8009030D, as soon as the server
+      asked for a certificate. Measured on windows-latest 2026-12-23, four ways: ephemeral import, PFX
+      re-import with PKCS12_NO_PERSIST_KEY, the same plus PKCS12_ALWAYS_CNG_KSP, and a named key with
+      CERT_KEY_PROV_INFO. Only the named key passed. The cost is a key file in the user's profile for the
+      credential's lifetime, left behind if the process dies, named tinygodriver-<pid>-<tick>-<n>.
     not_supported: EC, which would need a hand-assembled BCRYPT_ECCPRIVATE_BLOB
     behavior: ErrClientCertificateUnsupported rather than silently sending nothing
 relations:

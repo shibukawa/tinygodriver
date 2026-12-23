@@ -108,7 +108,8 @@ facts:
   open_questions:
     custom_anchors:
       check: does hExclusiveRoot verification actually work on real Windows
-      note: untestable under wine; this is the largest remaining gap
+      note: untestable under wine
+      answered_2026_12_23: yes; the custom-anchor tests pass on windows-latest in CI
     tls13:
       check: whether a real Schannel negotiates 1.3 through SCH_CREDENTIALS
       note: wine accepted the structure but ignores the version constraint
@@ -117,7 +118,12 @@ facts:
     client_certificates:
       check: whether the ephemeral CNG import actually satisfies Schannel
       scope: RSA only by design; see system:schannel
+      answered_2026_12_23: >
+        no. Every mTLS handshake failed on windows-latest with SEC_E_UNKNOWN_CREDENTIALS, because Schannel
+        opens the key by name from LSASS. The import now uses a named key that is deleted on free; see
+        system:schannel client_cert
     recommended_route:
+      done: 2026-12-23, .github/workflows/test.yml, job go (windows-latest)
       what: a windows-latest CI job running the same suite
       why: >
         real Schannel, real certificate store, real CNG, real TLS 1.3. Wine has now given everything it

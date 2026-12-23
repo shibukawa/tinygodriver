@@ -26,7 +26,8 @@ facts:
     websocket_TestConcurrentClients:
       status: >
         root cause found and fixed 2026-09-02, see rule:tinygo-rwmutex-deadlock. It was TinyGo's sync.RWMutex,
-        reached through netdev.Device.mu; netdev now uses internal/syncx.RWMutex. Kept here as the record
+        reached through netdev.Device.mu; netdev used internal/syncx.RWMutex until TinyGo 0.43 fixed the lock,
+        and is back on sync.RWMutex since the floor moved to 0.45. Kept here as the record
         of what the symptom looked like
       what: >
         16 clients x 50 echo round trips over real netdev sockets hangs forever, intermittently, under
@@ -48,8 +49,11 @@ facts:
         `tinygo test ./websocket` that never prints a result; the last "=== RUN" line is TestConcurrentClients.
         Go ignores SIGALRM, so a perl/alarm deadline does not stop it; kill the test binary itself
       watch_out: >
-        two concurrent `tinygo test` runs of any package here collide on the fixed port ranges (19700,
-        19800, 19900) and fail spuriously. Run them one at a time
+        two concurrent `tinygo test` runs of any package here collide on the fixed port ranges (19300
+        nosql/datastore, 19700, 19800, 19900) and fail spuriously. Run them one at a time.
+        scripts/tinygo-test.sh does: it builds the test binaries in parallel, which is nearly all of the
+        time (measured on darwin/arm64, 399 s of compiling against 15 s of running across 36 packages), and
+        runs them sequentially
   supported: t.Helper, t.Cleanup, t.Skip and subtests all work
   verify: >
     a suite that passes under `go test` and `go test -tags force_tinygo_logic` but panics under `tinygo
