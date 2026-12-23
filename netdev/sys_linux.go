@@ -8,7 +8,12 @@ package netdev
 
 // TinyGo's Linux linker does not expose libc socket stubs. Invoke the stable
 // Linux syscall ABI directly on the two supported server architectures.
-static int netdev_errno;
+//
+// Every wrapper returns the kernel's own result, which reports a failure as
+// -errno, and Go splits it (sysres). The error code used to go through a
+// static int instead, which every thread shares: under the threads scheduler
+// another goroutine's syscall could overwrite it between a failure and the
+// read, so an EINTR or a success could be mistaken for another thread's error.
 
 #if defined(__aarch64__)
 static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f) {
@@ -25,7 +30,8 @@ static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f)
 enum {
 	SYS_close = 57, SYS_read = 63, SYS_write = 64, SYS_pselect6 = 72,
 	SYS_socket = 198, SYS_bind = 200, SYS_listen = 201, SYS_accept = 202,
-	SYS_connect = 203, SYS_getsockname = 204, SYS_setsockopt = 208
+	SYS_connect = 203, SYS_getsockname = 204, SYS_setsockopt = 208,
+	SYS_shutdown = 210
 };
 #elif defined(__x86_64__)
 static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f) {
@@ -39,44 +45,35 @@ static long raw_syscall6(long n, long a, long b, long c, long d, long e, long f)
 enum {
 	SYS_read = 0, SYS_write = 1, SYS_close = 3, SYS_select = 23,
 	SYS_socket = 41, SYS_connect = 42, SYS_accept = 43, SYS_bind = 49,
-	SYS_listen = 50, SYS_getsockname = 51, SYS_setsockopt = 54
+	SYS_shutdown = 48, SYS_listen = 50, SYS_getsockname = 51, SYS_setsockopt = 54
 };
 #else
 #error unsupported Linux architecture
 #endif
 
-static long syscall_result(long result) {
-	if (result < 0 && result >= -4095) {
-		netdev_errno = (int)-result;
-		return -1;
-	}
-	netdev_errno = 0;
-	return result;
-}
-
-static int h_errno(void) { return netdev_errno; }
-static int h_socket(int d, int t, int p) { return (int)syscall_result(raw_syscall6(SYS_socket, d, t, p, 0, 0, 0)); }
-static int h_bind(int fd, void *a, unsigned n) { return (int)syscall_result(raw_syscall6(SYS_bind, fd, (long)a, n, 0, 0, 0)); }
-static int h_listen(int fd, int b) { return (int)syscall_result(raw_syscall6(SYS_listen, fd, b, 0, 0, 0, 0)); }
-static int h_accept(int fd, void *a, unsigned *n) { return (int)syscall_result(raw_syscall6(SYS_accept, fd, (long)a, (long)n, 0, 0, 0)); }
-static int h_connect(int fd, void *a, unsigned n) { return (int)syscall_result(raw_syscall6(SYS_connect, fd, (long)a, n, 0, 0, 0)); }
-static int h_setsockopt(int fd, int l, int o, void *v, unsigned n) { return (int)syscall_result(raw_syscall6(SYS_setsockopt, fd, l, o, (long)v, n, 0)); }
-static int h_getsockname(int fd, void *a, unsigned *n) { return (int)syscall_result(raw_syscall6(SYS_getsockname, fd, (long)a, (long)n, 0, 0, 0)); }
-static long h_read(int fd, void *b, unsigned long n) { return syscall_result(raw_syscall6(SYS_read, fd, (long)b, n, 0, 0, 0)); }
-static long h_write(int fd, void *b, unsigned long n) { return syscall_result(raw_syscall6(SYS_write, fd, (long)b, n, 0, 0, 0)); }
-static int h_close(int fd) { return (int)syscall_result(raw_syscall6(SYS_close, fd, 0, 0, 0, 0, 0)); }
+static long h_socket(int d, int t, int p) { return raw_syscall6(SYS_socket, d, t, p, 0, 0, 0); }
+static long h_bind(int fd, void *a, unsigned n) { return raw_syscall6(SYS_bind, fd, (long)a, n, 0, 0, 0); }
+static long h_listen(int fd, int b) { return raw_syscall6(SYS_listen, fd, b, 0, 0, 0, 0); }
+static long h_accept(int fd, void *a, unsigned *n) { return raw_syscall6(SYS_accept, fd, (long)a, (long)n, 0, 0, 0); }
+static long h_connect(int fd, void *a, unsigned n) { return raw_syscall6(SYS_connect, fd, (long)a, n, 0, 0, 0); }
+static long h_setsockopt(int fd, int l, int o, void *v, unsigned n) { return raw_syscall6(SYS_setsockopt, fd, l, o, (long)v, n, 0); }
+static long h_getsockname(int fd, void *a, unsigned *n) { return raw_syscall6(SYS_getsockname, fd, (long)a, (long)n, 0, 0, 0); }
+static long h_read(int fd, void *b, unsigned long n) { return raw_syscall6(SYS_read, fd, (long)b, n, 0, 0, 0); }
+static long h_write(int fd, void *b, unsigned long n) { return raw_syscall6(SYS_write, fd, (long)b, n, 0, 0, 0); }
+static long h_shutdown(int fd, int how) { return raw_syscall6(SYS_shutdown, fd, how, 0, 0, 0, 0); }
+static long h_close(int fd) { return raw_syscall6(SYS_close, fd, 0, 0, 0, 0, 0); }
 
 struct netdev_timeval { long sec; long usec; };
 struct netdev_timespec { long sec; long nsec; };
-static int h_select(int nfds, void *rfds, void *wfds, void *efds, void *timeout) {
+static long h_select(int nfds, void *rfds, void *wfds, void *efds, void *timeout) {
 #if defined(__aarch64__)
 	struct netdev_timeval *tv = (struct netdev_timeval *)timeout;
 	struct netdev_timespec ts;
 	struct netdev_timespec *tsp = 0;
 	if (tv != 0) { ts.sec = tv->sec; ts.nsec = tv->usec * 1000; tsp = &ts; }
-	return (int)syscall_result(raw_syscall6(SYS_pselect6, nfds, (long)rfds, (long)wfds, (long)efds, (long)tsp, 0));
+	return raw_syscall6(SYS_pselect6, nfds, (long)rfds, (long)wfds, (long)efds, (long)tsp, 0);
 #else
-	return (int)syscall_result(raw_syscall6(SYS_select, nfds, (long)rfds, (long)wfds, (long)efds, (long)timeout, 0));
+	return raw_syscall6(SYS_select, nfds, (long)rfds, (long)wfds, (long)efds, (long)timeout, 0);
 #endif
 }
 */
@@ -100,6 +97,7 @@ const (
 	osSOL_TCP       = 6
 	osTCP_KEEPINTVL = 5
 	osEINTR         = 4
+	osSHUT_RDWR     = 2
 	osEALREADY      = 114
 	osEISCONN       = 106
 )
@@ -140,10 +138,17 @@ func fromSockaddr(sa sockaddrInet4) netip.AddrPort {
 	return netip.AddrPortFrom(netip.AddrFrom4(sa.Addr), ntohs(sa.Port))
 }
 
-// lastErrno reports the failure of the most recent helper call. syscall_result
-// stores the code, so a failure never has to be reconstructed from libc state.
-func lastErrno() error {
-	e := int(C.h_errno())
+// sysres splits a raw syscall result. The kernel reports failure as -errno, in
+// the range -4095..-1; anything else is the call's value.
+func sysres(r C.long) (int, int) {
+	if r < 0 && r >= -4095 {
+		return -1, int(-r)
+	}
+	return int(r), 0
+}
+
+// sysErr is the error for a failed call's errno.
+func sysErr(e int) error {
 	if e == 0 {
 		// The call failed but left no code. Never report success.
 		return ErrSyscall
@@ -196,9 +201,9 @@ func sysSocket(domain, stype, proto int) (int, error) {
 	default:
 		return -1, ErrProtocolNotSupported
 	}
-	fd := int(C.h_socket(C.int(osAF_INET), C.int(ostype), C.int(oproto)))
+	fd, e := sysres(C.h_socket(C.int(osAF_INET), C.int(ostype), C.int(oproto)))
 	if fd < 0 {
-		return -1, lastErrno()
+		return -1, sysErr(e)
 	}
 	return fd, nil
 }
@@ -208,15 +213,15 @@ func sysBind(fd int, ip netip.AddrPort) error {
 	if err != nil {
 		return err
 	}
-	if C.h_bind(C.int(fd), unsafe.Pointer(&sa), 16) != 0 {
-		return lastErrno()
+	if r, e := sysres(C.h_bind(C.int(fd), unsafe.Pointer(&sa), 16)); r != 0 {
+		return sysErr(e)
 	}
 	return nil
 }
 
 func sysListen(fd, backlog int) error {
-	if C.h_listen(C.int(fd), C.int(backlog)) != 0 {
-		return lastErrno()
+	if r, e := sysres(C.h_listen(C.int(fd), C.int(backlog))); r != 0 {
+		return sysErr(e)
 	}
 	return nil
 }
@@ -225,15 +230,15 @@ func sysAccept(fd int) (int, netip.AddrPort, error) {
 	for {
 		var sa sockaddrInet4
 		n := C.uint(16)
-		nfd := int(C.h_accept(C.int(fd), unsafe.Pointer(&sa), &n))
+		nfd, e := sysres(C.h_accept(C.int(fd), unsafe.Pointer(&sa), &n))
 		if nfd >= 0 {
 			return nfd, fromSockaddr(sa), nil
 		}
 		// accept blocks for the life of a server, so a signal must not end the loop.
-		if int(C.h_errno()) == osEINTR {
+		if e == osEINTR {
 			continue
 		}
-		return -1, netip.AddrPort{}, lastErrno()
+		return -1, netip.AddrPort{}, sysErr(e)
 	}
 }
 
@@ -242,11 +247,12 @@ func sysConnect(fd int, ip netip.AddrPort) error {
 	if err != nil {
 		return err
 	}
-	if C.h_connect(C.int(fd), unsafe.Pointer(&sa), 16) == 0 {
+	r, e := sysres(C.h_connect(C.int(fd), unsafe.Pointer(&sa), 16))
+	if r == 0 {
 		return nil
 	}
-	if int(C.h_errno()) != osEINTR {
-		return lastErrno()
+	if e != osEINTR {
+		return sysErr(e)
 	}
 	// A signal interrupted connect. POSIX keeps the handshake going in the
 	// kernel, so wait for the socket to become writable and probe with connect
@@ -256,65 +262,74 @@ func sysConnect(fd int, ip netip.AddrPort) error {
 	for {
 		var wfds fdSet
 		wfds.set(fd)
-		if C.h_select(C.int(fd+1), nil, unsafe.Pointer(&wfds), nil, nil) < 0 &&
-			int(C.h_errno()) != osEINTR {
-			return lastErrno()
+		if r, e := sysres(C.h_select(C.int(fd+1), nil, unsafe.Pointer(&wfds), nil, nil)); r < 0 && e != osEINTR {
+			return sysErr(e)
 		}
-		if C.h_connect(C.int(fd), unsafe.Pointer(&sa), 16) == 0 {
+		r, e := sysres(C.h_connect(C.int(fd), unsafe.Pointer(&sa), 16))
+		if r == 0 {
 			return nil
 		}
-		switch int(C.h_errno()) {
+		switch e {
 		case osEISCONN:
 			return nil
 		case osEINTR, osEALREADY:
 			continue
 		}
-		return lastErrno()
+		return sysErr(e)
 	}
 }
 
+// sysClose shuts the socket down before closing it. On Linux, closing a
+// descriptor does not wake a thread already blocked on it: an accept() on a
+// listener, or a read() on a connection, waits on regardless. Under the threads
+// scheduler that thread is a goroutine, so Server.Close, Server.Shutdown and
+// anything else that closes a listener and then waits for its Serve goroutine
+// hung forever. shutdown(SHUT_RDWR) does wake them: accept fails with EINVAL
+// and read returns 0. Its own error is ignored, since a socket that was never
+// connected or listening has nothing to shut down.
 func sysClose(fd int) error {
-	if C.h_close(C.int(fd)) != 0 {
-		return lastErrno()
+	C.h_shutdown(C.int(fd), osSHUT_RDWR)
+	if r, e := sysres(C.h_close(C.int(fd))); r != 0 {
+		return sysErr(e)
 	}
 	return nil
 }
 
 func sysSend(fd int, buf []byte, flags int) (int, error) {
 	for {
-		n := int(C.h_write(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
+		n, e := sysres(C.h_write(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
 		if n >= 0 {
 			return n, nil
 		}
 		// A signal that lands before any byte moves fails the call with
 		// EINTR rather than returning short; retry, as accept and select do.
 		// Device.Send loops over the short case.
-		if int(C.h_errno()) == osEINTR {
+		if e == osEINTR {
 			continue
 		}
-		return -1, lastErrno()
+		return -1, sysErr(e)
 	}
 }
 
 func sysRecv(fd int, buf []byte, flags int) (int, error) {
 	for {
-		n := int(C.h_read(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
+		n, e := sysres(C.h_read(C.int(fd), unsafe.Pointer(&buf[0]), C.ulong(len(buf))))
 		if n >= 0 {
 			return n, nil
 		}
 		// EINTR here would reach callers that treat every read error as
 		// fatal; a short read needs no handling, io.Reader allows it.
-		if int(C.h_errno()) == osEINTR {
+		if e == osEINTR {
 			continue
 		}
-		return -1, lastErrno()
+		return -1, sysErr(e)
 	}
 }
 
 func sysSetReuseAddr(fd int) error {
 	one := C.int(1)
-	if C.h_setsockopt(C.int(fd), osSOL_SOCKET, osSO_REUSEADDR, unsafe.Pointer(&one), 4) != 0 {
-		return lastErrno()
+	if r, e := sysres(C.h_setsockopt(C.int(fd), osSOL_SOCKET, osSO_REUSEADDR, unsafe.Pointer(&one), 4)); r != 0 {
+		return sysErr(e)
 	}
 	return nil
 }
@@ -330,20 +345,20 @@ func sysSetSockOpt(fd int, level, opt int, value interface{}) error {
 		if v {
 			iv = 1
 		}
-		if C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4) != 0 {
-			return lastErrno()
+		if r, e := sysres(C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4)); r != 0 {
+			return sysErr(e)
 		}
 		return nil
 	case int:
 		iv := C.int(v)
-		if C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4) != 0 {
-			return lastErrno()
+		if r, e := sysres(C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4)); r != 0 {
+			return sysErr(e)
 		}
 		return nil
 	case float64:
 		iv := C.int(v)
-		if C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4) != 0 {
-			return lastErrno()
+		if r, e := sysres(C.h_setsockopt(C.int(fd), C.int(osLevel), C.int(osOpt), unsafe.Pointer(&iv), 4)); r != 0 {
+			return sysErr(e)
 		}
 		return nil
 	default:
@@ -418,17 +433,17 @@ func waitFD(fd int, read bool, deadline time.Time) error {
 			Sec:  int64(remaining / time.Second),
 			Usec: int64((remaining % time.Second) / time.Microsecond),
 		}
-		n := C.h_select(C.int(fd+1), rptr, wptr, nil, unsafe.Pointer(&tv))
+		n, e := sysres(C.h_select(C.int(fd+1), rptr, wptr, nil, unsafe.Pointer(&tv)))
 		if n > 0 {
 			return nil
 		}
 		if n == 0 {
 			return ErrTimeout
 		}
-		if int(C.h_errno()) == osEINTR {
+		if e == osEINTR {
 			continue
 		}
-		return lastErrno()
+		return sysErr(e)
 	}
 }
 
@@ -437,8 +452,8 @@ func waitFD(fd int, read bool, deadline time.Time) error {
 func sysLocalAddr(fd int) (netip.AddrPort, error) {
 	var sa sockaddrInet4
 	n := C.uint(16)
-	if C.h_getsockname(C.int(fd), unsafe.Pointer(&sa), &n) != 0 {
-		return netip.AddrPort{}, lastErrno()
+	if r, e := sysres(C.h_getsockname(C.int(fd), unsafe.Pointer(&sa), &n)); r != 0 {
+		return netip.AddrPort{}, sysErr(e)
 	}
 	return fromSockaddr(sa), nil
 }
@@ -452,7 +467,7 @@ func localIPv4() (netip.Addr, error) {
 	_ = sysConnect(fd, netip.AddrPortFrom(netip.AddrFrom4([4]byte{8, 8, 8, 8}), 53))
 	var sa sockaddrInet4
 	n := C.uint(16)
-	if C.h_getsockname(C.int(fd), unsafe.Pointer(&sa), &n) != 0 {
+	if r, _ := sysres(C.h_getsockname(C.int(fd), unsafe.Pointer(&sa), &n)); r != 0 {
 		return netip.AddrFrom4([4]byte{127, 0, 0, 1}), nil
 	}
 	return fromSockaddr(sa).Addr(), nil
