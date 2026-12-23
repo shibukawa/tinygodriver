@@ -42,15 +42,29 @@ jobs:
         run: go test -tags force_tinygo_logic ./...
 
   tinygo:
-    name: tinygo (${{ matrix.os }})
+    name: tinygo (${{ matrix.os }}, ${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
+        # Nearly all of a tinygo job is compiling, and the link and LLVM's
+        # whole-program optimization of each test binary are not cached, so
+        # Linux, with four cores a runner, is split three ways. macOS keeps
+        # one job: its runners are scarcer, and it is quicker already.
         include:
           - os: macos-latest
             asset: darwin-arm64
+            shard: 1/1
+            examples: true
           - os: ubuntu-latest
             asset: linux-amd64
+            shard: 1/3
+          - os: ubuntu-latest
+            asset: linux-amd64
+            shard: 2/3
+          - os: ubuntu-latest
+            asset: linux-amd64
+            shard: 3/3
+            examples: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -94,16 +108,20 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ${{ steps.tinygo-cache.outputs.dir }}
-          key: tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-${{ hashFiles('go.sum', '**/*.go', '**/*.c', '**/*.h') }}
+          # Per shard, since each compiles different packages.
+          key: tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-${{ strategy.job-index }}-${{ hashFiles('go.sum', '**/*.go', '**/*.c', '**/*.h') }}
           restore-keys: |
+            tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-${{ strategy.job-index }}-
             tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-
       - name: tinygo test
         # The slowest package runs in a few seconds; past three minutes, it
         # has hung.
         env:
           TINYGO_TEST_TIMEOUT: 180
+          TINYGO_TEST_SHARD: ${{ matrix.shard }}
         run: scripts/tinygo-test.sh
       - name: tinygo build examples
+        if: matrix.examples
         shell: bash
         run: |
           set -euo pipefail

@@ -19,6 +19,9 @@
 # bare SIGSEGV with no message, and a hang prints nothing at all, so the last
 # "=== RUN" line is how such a package names the test that died.
 #
+# TINYGO_TEST_SHARD=k/n runs only the k-th of n interleaved slices of the
+# package list, so CI can spread the build over several runners.
+#
 # Exits non-zero when any package fails to build, fails or hangs, after
 # running all of them.
 set -u
@@ -43,10 +46,17 @@ else
 	dirs=$(tinygo list -json ./... |
 		jq -r 'select((.TestGoFiles // []) + (.XTestGoFiles // []) | length > 0) | .Dir')
 fi
+shard=${TINYGO_TEST_SHARD:-1/1}
+shard_k=${shard%/*}
+shard_n=${shard#*/}
 pkgs=()
+i=0
 for d in $dirs; do
-	rel=${d#"$root"}
-	pkgs+=(".${rel:-}")
+	if [ $((i % shard_n)) -eq $((shard_k - 1)) ]; then
+		rel=${d#"$root"}
+		pkgs+=(".${rel:-}")
+	fi
+	i=$((i + 1))
 done
 
 work=$(mktemp -d)
@@ -62,7 +72,7 @@ show() {
 	grep -Ev '^ *--- PASS' "$1" | sed 's/^/      /'
 }
 
-echo "building ${#pkgs[@]} test binaries, $jobs at a time"
+echo "shard $shard: building ${#pkgs[@]} test binaries, $jobs at a time"
 start=$(date +%s)
 printf '%s\n' "${pkgs[@]}" | xargs -P "$jobs" -I{} bash -c '
 	b=$(bin "{}")
