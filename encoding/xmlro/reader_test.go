@@ -14,14 +14,27 @@ import (
 // It reads runtime.MemStats.TotalAlloc rather than using
 // testing.AllocsPerRun, which TinyGo implements as a constant zero, so a
 // test built on it passes there without measuring anything.
+//
+// TotalAlloc is process-wide, so the runtime's own background work lands in
+// it too. Under go1.27 a whole-package run picked up a stray 16 to 336 bytes
+// in about one run in ten, never in isolation. The window is measured up to
+// three times and the smallest reading wins: an allocation fn really makes
+// repeats in every window, and background noise does not.
 func allocatedBytes(runs int, fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		fn()
+	best := ^uint64(0)
+	for range 3 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range runs {
+			fn()
+		}
+		runtime.ReadMemStats(&after)
+		best = min(best, after.TotalAlloc-before.TotalAlloc)
+		if best == 0 {
+			break
+		}
 	}
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+	return best
 }
 
 // The helper itself must see an allocation, or every test built on it is
