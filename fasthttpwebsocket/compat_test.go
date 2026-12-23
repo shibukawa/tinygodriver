@@ -809,8 +809,9 @@ func TestWSSRefusedOnTinyGo(t *testing.T) {
 	defer ln.Close()
 
 	// A short handshake timeout, because on standard Go this really does open a
-	// TLS session against a listener that will never answer one.
-	d := &Dialer{HandshakeTimeout: 2 * time.Second}
+	// TLS session against a listener that will never answer one. Only the
+	// failure matters, not how long it took, so it need not be long.
+	d := &Dialer{HandshakeTimeout: 200 * time.Millisecond}
 	var panicked any
 	var err error
 	func() {

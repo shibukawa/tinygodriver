@@ -81,6 +81,11 @@ func queryNameservers(name string, list []netip.AddrPort) (netip.Addr, error) {
 // scale.
 var answerCache = dnsCache{}
 
+// dnsQueryTimeout bounds one query to a name server, from send to answer. A
+// variable so that a test of the timeout path need not wait the full three
+// seconds.
+var dnsQueryTimeout = 3 * time.Second
+
 type dnsCache struct {
 	mu      sync.Mutex
 	entries []dnsCacheEntry
@@ -356,7 +361,7 @@ func dnsQueryA(name string, ns netip.AddrPort) (netip.Addr, time.Duration, error
 	if err := sysConnect(fd, ns); err != nil {
 		return netip.Addr{}, 0, err
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(dnsQueryTimeout)
 	if err := waitWrite(fd, deadline); err != nil {
 		return netip.Addr{}, 0, err
 	}

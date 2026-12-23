@@ -53,11 +53,13 @@ func TestSystemLookupHostUnknown(t *testing.T) {
 // one server that can answer for a private zone would be silently bypassed
 // whenever that server was slow or unreachable.
 func TestLookupOrderEnvBeatsSystem(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for a UDP timeout")
-	}
-	// TEST-NET-1, which is not routable, so the query can only time out.
+	// TEST-NET-1, which is not routable, so the query can only time out. The
+	// timeout is shortened so the test does not wait the full three seconds;
+	// what it checks is that the override was tried at all.
 	t.Setenv(NetdevDNSEnv, "192.0.2.1")
+	saved := dnsQueryTimeout
+	dnsQueryTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { dnsQueryTimeout = saved })
 
 	start := time.Now()
 	// A name the system resolver would answer instantly.

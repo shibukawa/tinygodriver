@@ -80,10 +80,26 @@ jobs:
           fi
           tar -xzf "$file" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/tinygo/bin" >> "$GITHUB_PATH"
-      - run: tinygo version
+      - name: Locate the TinyGo build cache
+        id: tinygo-cache
+        shell: bash
+        run: |
+          tinygo version
+          echo "dir=$(tinygo env GOCACHE)" >> "$GITHUB_OUTPUT"
+      # TinyGo's cache holds the C libraries it builds on first use (musl,
+      # bdwgc, compiler-rt) and every package it has compiled, keyed by
+      # content. Restoring it turns most of a cold build into cache hits. The
+      # key is the sources' hash, so an unchanged tree saves nothing new, and a
+      # changed one starts from the closest earlier cache.
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.tinygo-cache.outputs.dir }}
+          key: tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-${{ hashFiles('go.sum', '**/*.go', '**/*.c', '**/*.h') }}
+          restore-keys: |
+            tinygo-${{ env.TINYGO_VERSION }}-${{ matrix.asset }}-
       - name: tinygo test
-        # The slowest package takes under a minute on a hosted runner; past
-        # three, it has hung.
+        # The slowest package runs in a few seconds; past three minutes, it
+        # has hung.
         env:
           TINYGO_TEST_TIMEOUT: 180
         run: scripts/tinygo-test.sh
@@ -91,7 +107,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for d in examples/*/; do
-            echo "build $d"
-            tinygo build -o "$RUNNER_TEMP/$(basename "$d")" "./$d"
-          done
+          ls -d examples/*/ | xargs -P "$(getconf _NPROCESSORS_ONLN)" -I{} \
+            bash -c 'tinygo build -o "$RUNNER_TEMP/$(basename {})" ./{} && echo "built {}"'
+

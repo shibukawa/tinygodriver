@@ -50,7 +50,10 @@ facts:
         Go ignores SIGALRM, so a perl/alarm deadline does not stop it; kill the test binary itself
       watch_out: >
         two concurrent `tinygo test` runs of any package here collide on the fixed port ranges (19300
-        nosql/datastore, 19700, 19800, 19900) and fail spuriously. Run them one at a time
+        nosql/datastore, 19700, 19800, 19900) and fail spuriously. Run them one at a time.
+        scripts/tinygo-test.sh does: it builds the test binaries in parallel, which is nearly all of the
+        time (measured on darwin/arm64, 399 s of compiling against 15 s of running across 36 packages), and
+        runs them sequentially
   supported: t.Helper, t.Cleanup, t.Skip and subtests all work
   verify: >
     a suite that passes under `go test` and `go test -tags force_tinygo_logic` but panics under `tinygo
