@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // referenceValidateJSON is the validator as originally written, over
@@ -180,6 +181,27 @@ func TestValidateJSONMatchesReference(t *testing.T) {
 		compareValidate(t, []byte(b.String()), JSONOptions{MaxBytes: 1 << 16, MaxDepth: 16, MaxMembers: 8192})
 	}
 
+	// Either side of the point where recorded names move into a map, with the
+	// first name repeated last so the duplicate has to survive the move.
+	for n := maxScannedKeys - 1; n <= maxScannedKeys+2; n++ {
+		for _, dup := range []bool{false, true} {
+			var b strings.Builder
+			b.WriteString("{")
+			for i := range n {
+				if i > 0 {
+					b.WriteString(",")
+				}
+				name := i
+				if dup && i == n-1 {
+					name = 0
+				}
+				fmt.Fprintf(&b, `"k%d":%d`, name, i)
+			}
+			b.WriteString("}")
+			compareValidate(t, []byte(b.String()), JSONOptions{MaxBytes: 1 << 16, MaxDepth: 16, MaxMembers: 8192})
+		}
+	}
+
 	// Random mutations of the seeds, which is where a scanner's off-by-ones
 	// live.
 	rng := rand.New(rand.NewSource(1))
@@ -310,5 +332,15 @@ func TestValidateJSONAllocatesNothingForATokenObject(t *testing.T) {
 		}
 	}); allocs != 0 {
 		t.Fatalf("ValidateJSON allocated %.0f times", allocs)
+	}
+}
+
+// TinyGo puts any object larger than 1024 bytes on the heap, whether or not it
+// escapes, so a scanner past that size makes every ValidateJSON allocate there
+// even though nothing in it outlives the call. See maxScannedKeys.
+func TestTheScannerFitsTinyGosStackAllocationLimit(t *testing.T) {
+	const tinyGoMaxStackAlloc = 1024
+	if size := unsafe.Sizeof(jsonScanner{}); size > tinyGoMaxStackAlloc {
+		t.Fatalf("jsonScanner is %d bytes, more than the %d TinyGo keeps on the stack", size, tinyGoMaxStackAlloc)
 	}
 }

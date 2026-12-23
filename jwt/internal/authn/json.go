@@ -112,7 +112,13 @@ func checkJSONOptions(data []byte, options JSONOptions) error {
 // recorded ones by hash and then bytes. An object whose names do not fit moves
 // them into a map, which allocates per name but keeps a large object linear;
 // an object that large is already an unusual token.
-const maxScannedKeys = 64
+//
+// 32 rather than 64 is what keeps the scanner on the stack under TinyGo, which
+// moves any object larger than 1024 bytes to the heap however little it
+// escapes. With 64 keys the scanner was 1632 bytes, and every ValidateJSON
+// allocated under TinyGo; TestTheScannerFitsTinyGosStackAllocationLimit holds
+// it under the limit.
+const maxScannedKeys = 32
 
 // jsonKey locates one recorded member name: a range of the document, or of
 // the scanner's arena when the name had to be decoded first.
