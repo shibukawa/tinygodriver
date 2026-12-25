@@ -26,7 +26,7 @@ input string without copying it. No decoder writes to its source.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, 128-bit NEON; no experiment needed |
-| Go, amd64 with SSSE3 | Go assembly, 128-bit vectors; runtime CPUID check, no experiment needed |
+| Go, amd64 with SSSE3 | Go assembly, 128-bit vectors; runtime CPUID check, no experiment needed. From 256 characters (decode) or 192 bytes (encode), 512-bit AVX-512 VBMI where available |
 | Go with the `purego` tag, amd64 without SSSE3, other architectures | Standard library |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors and NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 with SSSE3 | Clang vectors and SSSE3; runtime CPUID check |
@@ -114,6 +114,22 @@ validation does not need stay in registers; the pack shuffle reloads from L1
 after each successful validation. Register renaming keeps the reused
 temporaries of the four-vector batches independent.
 
+On AVX-512 VBMI CPUs (Intel Ice Lake and later, AMD Zen 4 and later),
+`internal/x86cpu` also selects 512-bit kernels following
+[Muła and Lemire](https://arxiv.org/abs/1910.05109). The encoder's masked
+load reads exactly 48 bytes; VPERMB arranges each triple, VPMULTISHIFTQB
+extracts the sextets and a second VPERMB maps them to 64 characters. The
+decoder looks 64 characters up in a 128-entry VPERMI2B table, packs with
+VPMADDUBSW, VPMADDWD and VPERMB, and writes 48 bytes with a masked store.
+CR/LF are handled inside that loop: when the first invalid lane is a
+separator preceded by whole quanta, those quanta are stored with an exact
+masked store and the run of separators is skipped, so MIME, 64- and
+32-character lines stay in the 512-bit kernel. Any other invalid lane, or a
+quantum split by a separator, hands the untouched remainder to the SSSE3
+kernel. Detection requires AVX-512 F, BW and VBMI, BMI1/BMI2 and the OS's
+opmask/ZMM state in XCR0; it stays off on darwin, whose lazily enabled
+AVX-512 state XCR0 does not describe.
+
 TinyGo explicitly inlines the packing helpers: its default size optimization
 otherwise outlines them and inserts a function call for every vector. Its
 fallback keeps the previous 16-byte loop and constants in a separate function
@@ -187,6 +203,9 @@ under Rosetta on macOS 27 (Go 1.27.3 and Go 1.28rc1), with `GOAMD64=v1`; the
 CI's ubuntu-latest job runs it natively. Rosetta exposes SSSE3, AVX and AVX2
 but no AVX-512, so `GOAMD64=v3` test binaries also build but this machine
 cannot execute them, and Rosetta timings are not native amd64 performance.
+The AVX-512 kernels run in CI under Intel SDE 10.17 emulating Sapphire
+Rapids; the `x86cpu` test there fails unless AVX-512 VBMI is detected. SDE
+is an emulator, so these kernels have no native performance measurement yet.
 
 The affected Go callers passed their regression suites. TinyGo passed JWT,
 WebSocket and fasthttp suites, plus Datastore's value-codec tests. On this

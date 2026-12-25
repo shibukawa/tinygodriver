@@ -38,6 +38,12 @@ case. Under Rosetta (not native amd64 performance), the new amd64 assembly
 against the old AVX2 `archsimd` kernels: Base64 +30–90%, hex 1.8–7.8× and
 header validation 2.5–4.4×.
 
+On amd64 CPUs with AVX-512 F/BW/VBMI (Intel Ice Lake and later, AMD Zen 4
+and later; not darwin), inputs of at least 256 bytes use 512-bit kernels for
+all three packages. They are verified in CI under Intel SDE emulating
+Sapphire Rapids, which is not a performance measurement: their native speed
+is still unmeasured.
+
 Verification: native arm64 and Rosetta amd64 (`GOAMD64=v1`) tests with
 Go 1.27.3 and Go 1.28rc1 (with and without `GOEXPERIMENT=simd`), `purego`,
 the `*_c` Clang backends, TinyGo 0.45.0 and `go vet` for linux, windows,
