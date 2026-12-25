@@ -38,17 +38,50 @@ case. Under Rosetta (not native amd64 performance), the new amd64 assembly
 against the old AVX2 `archsimd` kernels: Base64 +30–90%, hex 1.8–7.8× and
 header validation 2.5–4.4×.
 
-On amd64 CPUs with AVX-512 F/BW/VBMI (Intel Ice Lake and later, AMD Zen 4
-and later; not darwin), inputs of at least 256 bytes use 512-bit kernels for
-all three packages. CI verifies them under Intel SDE emulating Sapphire
-Rapids, and also natively when the runner happens to be a Zen 4 or Zen 5
-EPYC.
+**amd64 kernel levels.** `internal/x86cpu` picks one level at init: AVX-512
+(F/BW/VBMI; Intel Ice Lake and later server parts, AMD Zen 4 and later; not
+darwin), else AVX2 (Intel Haswell and later, including client CPUs from
+Alder Lake on, which lack AVX-512; all AMD Zen), else SSE2/SSSE3. Inputs of
+at least 256 bytes (192 raw bytes for Base64 encoding) use the selected wide
+kernels, which hand their remainder to the 128-bit ones. Each package
+dispatches with a `switch` on that level: assembly called through function
+values would add an ABI wrapper and an indirect call and make every
+argument escape. Rosetta 2 runs AVX2 without reporting it in CPUID; the
+256-bit kernels measured about half the speed of the 128-bit ones there, so
+Rosetta keeps SSE by default. `TINYGODRIVER_X86LEVEL=sse|avx2|avx512` forces
+a level in tests and benchmarks. CI tests SSE and AVX2 natively and AVX-512
+under Intel SDE emulating Sapphire Rapids.
+
+The three levels on two GitHub runners (six rotated rounds of 300 ms
+samples, medians, GiB/s at 64 KiB unless noted):
+
+| | Intel Xeon 8573C SSE | AVX2 | AVX-512 | AMD EPYC 9V45 (Zen 5) SSE | AVX2 | AVX-512 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base64 encode | 8.88 | 15.76 | 26.56 | 14.79 | 25.93 | 80.48 |
+| Base64 decode, plain | 5.76 | 11.15 | 22.10 | 10.05 | 19.00 | 63.29 |
+| Base64 decode, MIME 76/LF | 5.26 | 8.39 | 11.68 | 9.50 | 15.13 | 31.87 |
+| Base64 decode, 64 characters/LF | 5.79 | 10.57 | 9.96 | 10.20 | 19.02 | 26.49 |
+| Base64 decode, 32 characters/LF | 3.64 | 3.64 | 7.43 | 6.54 | 6.62 | 18.75 |
+| hex encode | 10.23 | 19.18 | 19.85 | | | |
+| hex decode | 4.06 | 9.34 | 18.45 | | | |
+| header validation, 4 KiB | 18.06 | 35.13 | 57.45 | 35.31 | 75.03 | 65.19 |
+| mask, 4 KiB | 72.48 | 97.33 | 147.69 | 83.97 | 155.18 | 230.30 |
+
+The Zen 5 header figure predates unrolling the AVX-512 loop four times,
+which the Intel figure includes; the Zen 5 run's hex rows were lost to a
+benchmark-pattern error. The AVX2 Base64 decoder keeps SSSE3's MIME and
+plain loops, so 32-character lines fall back to the SSSE3 kernel at its
+speed. The 64-character row on Intel predates skipping the empty tail in
+the AVX-512 line mode, which was not re-measured.
+
+Earlier comparisons with the previous kernels follow.
 
 Native amd64 measurements on GitHub's ubuntu-latest runners (shared VMs),
 Go 1.27, `GOMAXPROCS=1`, six rotated rounds of 300 ms samples, medians,
 GiB/s at 64 KiB. "Old" is `main` built with `GOEXPERIMENT=simd` (the AVX2
 `archsimd` kernels); "SSE" is this change with `TINYGODRIVER_NOAVX512=1`
-(the SSE2/SSSE3 kernels, as on CPUs without AVX-512). AMD EPYC 9V74 (Zen 4):
+(the SSE2/SSSE3 kernels; now `TINYGODRIVER_X86LEVEL=sse`). AMD EPYC 9V74
+(Zen 4), before the AVX2 kernels existed:
 
 | 64 KiB | standard library | old | SSE | AVX-512 |
 |---|---:|---:|---:|---:|

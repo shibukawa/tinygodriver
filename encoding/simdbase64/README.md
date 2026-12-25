@@ -26,7 +26,7 @@ input string without copying it. No decoder writes to its source.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, 128-bit NEON; no experiment needed |
-| Go, amd64 with SSSE3 | Go assembly, 128-bit vectors; runtime CPUID check, no experiment needed. From 256 characters (decode) or 192 bytes (encode), 512-bit AVX-512 VBMI where available |
+| Go, amd64 with SSSE3 | Go assembly, 128-bit vectors; runtime CPUID check, no experiment needed. From 256 characters (decode) or 192 bytes (encode), AVX2 or AVX-512 VBMI, whichever `internal/x86cpu` selects |
 | Go with the `purego` tag, amd64 without SSSE3, other architectures | Standard library |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors and NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 with SSSE3 | Clang vectors and SSSE3; runtime CPUID check |
@@ -113,6 +113,16 @@ characters with a 14-entry PSHUFB offset table. Constants that the bulk
 validation does not need stay in registers; the pack shuffle reloads from L1
 after each successful validation. Register renaming keeps the reused
 temporaries of the four-vector batches independent.
+
+CPUs with AVX2 but not AVX-512, such as Intel client parts from Alder Lake
+on, use 256-bit versions of the SSSE3 kernels with the same tables
+broadcast to both lanes. The encoder loads 12 bytes into each lane
+(VINSERTI128) and encodes 48 bytes per iteration; the decoder runs SSSE3's
+leading-separator, MIME and plain loops on 64 characters and stores each
+lane's 12 bytes separately, handing any other input to the SSSE3 kernel.
+Under Rosetta 2, which executes but does not report AVX2, these kernels ran
+at about half the 128-bit kernels' speed, so `internal/x86cpu` keeps SSE
+there.
 
 On AVX-512 VBMI CPUs (Intel Ice Lake and later, AMD Zen 4 and later),
 `internal/x86cpu` also selects 512-bit kernels following

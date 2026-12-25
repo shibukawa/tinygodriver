@@ -28,7 +28,7 @@ decode kernels read their source without modifying it.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, NEON; no experiment needed |
-| Go, amd64 | Go assembly, baseline SSE2; no experiment or CPU check needed. From 256 raw bytes or 512 characters, AVX-512 VBMI where available |
+| Go, amd64 | Go assembly, baseline SSE2; no experiment or CPU check needed. From 256 raw bytes or 512 characters, AVX2 or AVX-512 VBMI, whichever `internal/x86cpu` selects |
 | Go with the `purego` tag, other architectures | Standard library |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors, NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 | Clang vectors, baseline SSE2 |
@@ -67,7 +67,11 @@ decoder maps all 64 characters through a 128-entry VPERMI2B table, rejects
 the block if any value or input byte has its high bit set, joins nibble
 pairs with VPMADDUBSW and narrows with VPMOVWB. The SSE2 kernel continues
 after the AVX-512 kernel stops, so the combined counts and the rejected
-block's position match the SSE2 contract. The C
+block's position match the SSE2 contract. CPUs with AVX2 but not AVX-512
+(such as Intel client parts from Alder Lake on) use 32-byte versions of the
+SSE2 kernels: VPSHUFB looks the nibbles up, VPUNPCK{L,H}BW interleave them
+within lanes and VPERM2I128 restores order; the decoder joins nibble pairs
+with VPMADDUBSW and orders VPACKUSWB's lanes with VPERMQ. The C
 kernel uses Clang vectors without intrinsic headers, assembly libraries or
 instruction sets beyond SSE2 on amd64. The optional `hex_c` tag selects this
 C kernel under host Go for additional validation.

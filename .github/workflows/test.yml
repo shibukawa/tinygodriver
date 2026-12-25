@@ -99,49 +99,6 @@ jobs:
             echo "::endgroup::"
           done
 
-  # TEMPORARY: native benchmark comparison of the kernel levels; removed
-  # before merge.
-  bench:
-    name: bench (ubuntu-latest, temporary)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Benchmark
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -m1 'model name' /proc/cpuinfo
-          levels="sse avx2"
-          grep -q -w avx512vbmi /proc/cpuinfo && levels="$levels avx512"
-          export GOMAXPROCS=1
-          go install golang.org/x/perf/cmd/benchstat@latest
-          out=$RUNNER_TEMP/bench
-          mkdir -p "$out"
-          b64='^BenchmarkBase64$/(1024|65536)/optimized|^BenchmarkBase64LineBreaks$/.*/optimized'
-          hex='^BenchmarkHex$/(1024|65536)/.*/selected=true'
-          ba='^BenchmarkByteKernels$/header/(256|4096)/selected=true'
-          mask='^BenchmarkMask$/(512|1024|4096)/'
-          for round in 1 2 3 4 5 6; do
-            for level in $levels; do
-              export TINYGODRIVER_X86LEVEL=$level
-              go test ./encoding/simdbase64 -run '^$' -bench "$b64" -benchtime=300ms -count=1 >> "$out/b64-$level.txt"
-              go test ./encoding/simdhex -run '^$' -bench "$hex" -benchtime=300ms -count=1 >> "$out/hex-$level.txt"
-              go test ./internal/bytealg -run '^$' -bench "$ba" -benchtime=300ms -count=1 >> "$out/ba-$level.txt"
-              go test ./internal/bytealg -run '^$' -bench "$mask" -benchtime=300ms -count=1 >> "$out/mask-$level.txt"
-            done
-          done
-          for k in b64 hex ba mask; do
-            echo "::group::$k"
-            files=()
-            for level in $levels; do files+=("$out/$k-$level.txt"); done
-            "$(go env GOPATH)/bin/benchstat" "${files[@]}"
-            echo "::endgroup::"
-          done
-
   tinygo:
     name: tinygo (${{ matrix.os }}, ${{ matrix.shard }})
     strategy:

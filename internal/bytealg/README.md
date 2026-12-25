@@ -6,7 +6,7 @@ repository's WebSocket and XML implementations. They allocate nothing.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, NEON; no experiment needed |
-| Go, amd64 | Go assembly, baseline SSE2; no experiment or CPU check needed. From 256 bytes, AVX-512BW where `internal/x86cpu` reports it |
+| Go, amd64 | Go assembly, baseline SSE2; no experiment or CPU check needed. From 256 bytes, AVX2 or AVX-512BW, whichever `internal/x86cpu` selects at init |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors, NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 | Clang vectors, baseline SSE2 |
 | Go with the `purego` tag, other builds | Scalar masking/validation and standard-library byte search |

@@ -668,12 +668,17 @@ dec512line:
 	JNE	dec512leave
 dec512lineblocks:
 	// Validate the tail and up to two whole blocks before any store.
+	// Widths that are multiples of 64 (PEM's 64, or 128) have no tail.
 	MOVQ	R14, AX
 	ANDQ	$-64, AX
+	XORQ	R8, R8
+	TESTQ	$63, R14
+	JZ	dec512lineblock0
 	VMOVDQU8.Z	(SI)(AX*1), K6, Z4
 	LOOKUP512(Z4, Z5, Z6, K2)
 	KANDQ	K6, K2, K2
 	KMOVQ	K2, R8
+dec512lineblock0:
 	CMPQ	AX, $64
 	JLT	dec512linecheck
 	VMOVDQU8	(SI), Z0
@@ -689,11 +694,14 @@ dec512lineblocks:
 dec512linecheck:
 	TESTQ	R8, R8
 	JNZ	dec512leave
+	TESTQ	$63, R14
+	JZ	dec512linestore0
 	MOVQ	AX, R8
 	SHRQ	$2, R8
 	LEAQ	(R8)(R8*2), R8
 	PACK512(Z5)
 	VMOVDQU8	Z5, K7, (DI)(R8*1)
+dec512linestore0:
 	CMPQ	AX, $64
 	JLT	dec512lineadvance
 	PACK512(Z1)
