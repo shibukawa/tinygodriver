@@ -123,8 +123,15 @@ decoder looks 64 characters up in a 128-entry VPERMI2B table, packs with
 VPMADDUBSW, VPMADDWD and VPERMB, and writes 48 bytes with a masked store.
 CR/LF are handled inside that loop: when the first invalid lane is a
 separator preceded by whole quanta, those quanta are stored with an exact
-masked store and the run of separators is skipped, so MIME, 64- and
-32-character lines stay in the 512-bit kernel. Any other invalid lane, or a
+masked store and the run of separators is skipped. That path makes each
+next address depend on a vector result, which on Zen 5 halved MIME
+throughput relative to SSSE3, so the first such line also teaches a line
+mode its width W (a multiple of four, at most 128) and its one- or two-byte
+separator. Each following line of that shape is checked with scalar loads
+of its separator, validated as up to two whole vectors plus a masked tail,
+and stored at addresses that depend only on W; any other line returns to
+the general loop at its start. MIME, PEM (64) and 32-character lines thus
+stay in the 512-bit kernel. Any other invalid lane, or a
 quantum split by a separator, hands the untouched remainder to the SSSE3
 kernel. Detection requires AVX-512 F, BW and VBMI, BMI1/BMI2 and the OS's
 opmask/ZMM state in XCR0; it stays off on darwin, whose lazily enabled
@@ -204,8 +211,12 @@ CI's ubuntu-latest job runs it natively. Rosetta exposes SSSE3, AVX and AVX2
 but no AVX-512, so `GOAMD64=v3` test binaries also build but this machine
 cannot execute them, and Rosetta timings are not native amd64 performance.
 The AVX-512 kernels run in CI under Intel SDE 10.17 emulating Sapphire
-Rapids; the `x86cpu` test there fails unless AVX-512 VBMI is detected. SDE
-is an emulator, so these kernels have no native performance measurement yet.
+Rapids; the `x86cpu` test there fails unless AVX-512 VBMI is detected. On a
+GitHub runner's AMD EPYC 9V74 (Zen 4) they measured 44.3 GiB/s encoding,
+34.8 GiB/s plain decoding and 17.3 GiB/s MIME decoding at 64 KiB, against
+11.7, 7.8 and 7.2 for the SSSE3 kernels and 7.7, 4.9 and 4.6 for the
+previous AVX2 `archsimd` backend; see
+[the measurements](../../SIMD_BENCHMARKS.md).
 
 The affected Go callers passed their regression suites. TinyGo passed JWT,
 WebSocket and fasthttp suites, plus Datastore's value-codec tests. On this

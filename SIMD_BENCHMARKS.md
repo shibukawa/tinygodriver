@@ -40,9 +40,42 @@ header validation 2.5–4.4×.
 
 On amd64 CPUs with AVX-512 F/BW/VBMI (Intel Ice Lake and later, AMD Zen 4
 and later; not darwin), inputs of at least 256 bytes use 512-bit kernels for
-all three packages. They are verified in CI under Intel SDE emulating
-Sapphire Rapids, which is not a performance measurement: their native speed
-is still unmeasured.
+all three packages. CI verifies them under Intel SDE emulating Sapphire
+Rapids, and also natively when the runner happens to be a Zen 4 or Zen 5
+EPYC.
+
+Native amd64 measurements on GitHub's ubuntu-latest runners (shared VMs),
+Go 1.27, `GOMAXPROCS=1`, six rotated rounds of 300 ms samples, medians,
+GiB/s at 64 KiB. "Old" is `main` built with `GOEXPERIMENT=simd` (the AVX2
+`archsimd` kernels); "SSE" is this change with `TINYGODRIVER_NOAVX512=1`
+(the SSE2/SSSE3 kernels, as on CPUs without AVX-512). AMD EPYC 9V74 (Zen 4):
+
+| 64 KiB | standard library | old | SSE | AVX-512 |
+|---|---:|---:|---:|---:|
+| Base64 encode | 1.45 | 7.67 | 11.67 | 44.32 |
+| Base64 decode, plain | 1.19 | 4.90 | 7.83 | 34.79 |
+| Base64 decode, MIME 76/LF | 1.01 | 4.58 | 7.21 | 17.25 |
+| Base64 decode, 64 characters/LF | 0.84 | 3.86 | 7.30 | 15.51 |
+| Base64 decode, 32 characters/LF | 0.65 | 3.11 | 4.48 | 10.77 |
+| Base64 decode, 76 characters/CR-LF | 0.99 | 4.62 | 6.99 | 16.85 |
+| hex encode | 1.13 | 3.72 | 14.47 | 35.43 |
+| hex decode | 1.30 | 3.64 | 6.30 | 26.98 |
+| header validation, 4 KiB | — | 10.57 | 28.44 | 39.57 |
+| WebSocket mask, 1 KiB | — | 38.71 | 46.03 | 46.01 |
+
+At 1 KiB the AVX-512 kernels reach 30.1 GiB/s Base64 encoding, 17.6 plain
+decoding, 33.5 hex encoding and 25.4 hex decoding. An earlier run on an
+EPYC 9V45 (Zen 5), before the decoder's line mode, measured 78.0 GiB/s
+encoding and 63.7 GiB/s plain decoding; on an EPYC 7763 (Zen 3, no
+AVX-512) the SSE kernels beat the old AVX2 ones by 42–71% (Base64) and up
+to 3.9× (hex encoding). That Zen 5 run also showed the AVX-512 decoder
+falling below SSSE3 on line-broken input (MIME 4.5 against 8.9 GiB/s),
+because each separator made the next address depend on a vector result;
+the line mode described in the Base64 README fixed this. WebSocket masking
+is bound by store bandwidth, so 64-byte vectors gain nothing over 16-byte
+ones. Header validation of 32 bytes measured 2.08 → 1.47 GiB/s on Zen 4:
+that input takes the unchanged scalar loop, whose machine code is identical
+but now straddles a 64-byte boundary; `ValidHeaderValue` has no caller.
 
 Verification: native arm64 and Rosetta amd64 (`GOAMD64=v1`) tests with
 Go 1.27.3 and Go 1.28rc1 (with and without `GOEXPERIMENT=simd`), `purego`,
