@@ -65,7 +65,12 @@ func checkDecode(t *testing.T, pair encodingPair, src []byte) {
 		backing := bytes.Repeat([]byte{0xa5}, size+16)
 		n, err := pair.ours.Decode(backing[:size], src)
 		if !bytes.Equal(backing[:n], want) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
-			t.Fatalf("%s Decode mismatch", pair.name)
+			diff := 0
+			for diff < min(n, len(want)) && backing[diff] == want[diff] {
+				diff++
+			}
+			t.Fatalf("%s Decode(dst[:%d]) mismatch: n=%d err=%v, want n=%d err=%v, first difference at %d of %d-byte input",
+				pair.name, size, n, err, len(want), wantErr, diff, len(src))
 		}
 		if !bytes.Equal(backing[size:], bytes.Repeat([]byte{0xa5}, 16)) {
 			t.Fatal("decode wrote beyond dst length")
@@ -487,6 +492,12 @@ func TestWideLineWidths(t *testing.T) {
 // their separators, is replaced, and lines are shortened, lengthened or
 // followed by blank lines.
 func TestLineModeMutations(t *testing.T) {
+	var ctx string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("failing case: %s", ctx)
+		}
+	})
 	for _, pair := range encodings()[:2] {
 		plain := pair.std.EncodeToString(randomBytes(768))
 		for _, width := range []int{4, 32, 60, 64, 76, 100, 128} {
@@ -496,6 +507,7 @@ func TestLineModeMutations(t *testing.T) {
 					lines = append(lines, plain[start:min(start+width, len(plain))])
 				}
 				src := []byte(strings.Join(lines, separator) + separator)
+				ctx = fmt.Sprintf("%s width=%d separator=%q unmodified", pair.name, width, separator)
 				checkDecode(t, pair, src)
 				lineStart := width + len(separator)
 				for pos := lineStart; pos < min(len(src), 3*lineStart); pos++ {
@@ -505,6 +517,7 @@ func TestLineModeMutations(t *testing.T) {
 						}
 						mutated := bytes.Clone(src)
 						mutated[pos] = c
+						ctx = fmt.Sprintf("%s width=%d separator=%q byte %d = %q", pair.name, width, separator, pos, c)
 						checkDecode(t, pair, mutated)
 					}
 				}
@@ -512,13 +525,14 @@ func TestLineModeMutations(t *testing.T) {
 					if line >= len(lines)-1 {
 						continue
 					}
-					for _, change := range []func([]string) []string{
+					for k, change := range []func([]string) []string{
 						func(l []string) []string { l[line] = l[line][:len(l[line])-4]; return l },
 						func(l []string) []string { l[line] += "AAAA"; return l },
 						func(l []string) []string { l[line] += separator; return l },
 						func(l []string) []string { l[line] = ""; return l },
 					} {
 						changed := change(append([]string(nil), lines...))
+						ctx = fmt.Sprintf("%s width=%d separator=%q line %d change %d (shorten, lengthen, blank after, empty)", pair.name, width, separator, line, k)
 						checkDecode(t, pair, []byte(strings.Join(changed, separator)+separator))
 					}
 				}
