@@ -110,6 +110,8 @@ jobs:
         run: |
           set -euo pipefail
           grep -m1 'model name' /proc/cpuinfo
+          # Rerun until a runner with native AVX-512 VBMI (AMD Zen 4) is drawn.
+          grep -q -w avx512vbmi /proc/cpuinfo || { echo "no AVX-512 VBMI on this runner"; exit 1; }
           export GOMAXPROCS=1
           git worktree add -q "$RUNNER_TEMP/old" origin/main
           go install golang.org/x/perf/cmd/benchstat@latest
