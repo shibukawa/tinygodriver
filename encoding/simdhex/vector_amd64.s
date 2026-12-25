@@ -279,3 +279,116 @@ dec512ret:
 	SHLQ	$6, R8
 	MOVQ	R8, ret+48(FP)
 	RET
+
+// Broadcast the 32-bit constant c to y using only VEX encodings, avoiding
+// SSE/AVX transition penalties after the upper halves are dirty.
+#define VSPLAT(c, x, y) \
+	MOVL	$c, AX \
+	VMOVD	AX, x \
+	VPBROADCASTD	x, y
+
+// func encodeAVX2(dst, src []byte) int
+// Encodes 32-byte blocks bounded by both lengths into 64 characters each.
+// VPUNPCK{L,H}BW interleave within 128-bit lanes; VPERM2I128 restores order.
+TEXT ·encodeAVX2(SB), NOSPLIT, $0-56
+	MOVQ	dst_len+8(FP), BX
+	MOVQ	src_len+32(FP), CX
+	SHRQ	$6, BX
+	SHRQ	$5, CX
+	CMPQ	BX, CX
+	CMOVQLT	BX, CX
+	MOVQ	CX, DX
+	SHLQ	$5, DX
+	MOVQ	DX, ret+48(FP)
+	TESTQ	CX, CX
+	JZ	enc256done
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	src_base+24(FP), SI
+	LEAQ	hexTablesAVX512<>(SB), R9
+	VMOVDQU	(R9), Y9
+	VSPLAT(0x0f0f0f0f, X8, Y8)
+enc256loop:
+	VMOVDQU	(SI), Y0
+	VPSRLW	$4, Y0, Y1
+	VPAND	Y8, Y1, Y1
+	VPAND	Y8, Y0, Y0
+	VPSHUFB	Y1, Y9, Y1
+	VPSHUFB	Y0, Y9, Y0
+	VPUNPCKLBW	Y0, Y1, Y2
+	VPUNPCKHBW	Y0, Y1, Y3
+	VPERM2I128	$0x20, Y3, Y2, Y4
+	VPERM2I128	$0x31, Y3, Y2, Y5
+	VMOVDQU	Y4, (DI)
+	VMOVDQU	Y5, 32(DI)
+	ADDQ	$32, SI
+	ADDQ	$64, DI
+	DECQ	CX
+	JNZ	enc256loop
+	VZEROUPPER
+enc256done:
+	RET
+
+// Y9 = '0', Y10 = 9, Y11 = 0x20, Y12 = 'a', Y13 = 5, Y14 = 15. As VALUE:
+// leave the validity mask in ok and replace x with its nibble values.
+#define VALUE256(x, ok, a, t) \
+	VPSUBB	Y9, x, ok \
+	VPMINUB	Y10, ok, t \
+	VPCMPEQB	t, ok, ok \
+	VPOR	Y11, x, a \
+	VPSUBB	Y12, a, a \
+	VPMINUB	Y13, a, t \
+	VPCMPEQB	t, a, a \
+	VPOR	a, ok, ok \
+	VPAND	Y14, x, x \
+	VPAND	Y10, a, a \
+	VPADDB	a, x, x
+
+// func decodeAVX2(dst, src []byte) int
+// Decodes 64-character blocks bounded by both lengths into 32 bytes each,
+// stopping before the first block with a non-hex character.
+TEXT ·decodeAVX2(SB), NOSPLIT, $0-56
+	MOVQ	dst_len+8(FP), BX
+	MOVQ	src_len+32(FP), CX
+	SHRQ	$5, BX
+	SHRQ	$6, CX
+	CMPQ	BX, CX
+	CMOVQLT	BX, CX
+	MOVQ	CX, R8
+	TESTQ	CX, CX
+	JZ	dec256ret
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	src_base+24(FP), SI
+	VSPLAT(0x30303030, X9, Y9)
+	VSPLAT(0x09090909, X10, Y10)
+	VSPLAT(0x20202020, X11, Y11)
+	VSPLAT(0x61616161, X12, Y12)
+	VSPLAT(0x05050505, X13, Y13)
+	VSPLAT(0x0f0f0f0f, X14, Y14)
+	// Words of (16, 1) weights: VPMADDUBSW forms high*16+low in each word.
+	VSPLAT(0x01100110, X15, Y15)
+dec256loop:
+	VMOVDQU	(SI), Y0
+	VMOVDQU	32(SI), Y1
+	VALUE256(Y0, Y2, Y3, Y4)
+	VALUE256(Y1, Y5, Y6, Y7)
+	VPAND	Y5, Y2, Y2
+	VPMOVMSKB	Y2, AX
+	CMPL	AX, $0xffffffff
+	JNE	dec256done
+	VPMADDUBSW	Y15, Y0, Y0
+	VPMADDUBSW	Y15, Y1, Y1
+	// Pack within lanes, then order the quadwords: x0-7, x8-15, y0-7, y8-15.
+	VPACKUSWB	Y1, Y0, Y0
+	VPERMQ	$0xd8, Y0, Y0
+	VMOVDQU	Y0, (DI)
+	ADDQ	$64, SI
+	ADDQ	$32, DI
+	DECQ	CX
+	JNZ	dec256loop
+dec256done:
+	VZEROUPPER
+dec256ret:
+	SUBQ	CX, R8
+	SHLQ	$6, R8
+	MOVQ	R8, ret+48(FP)
+	RET

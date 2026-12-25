@@ -765,3 +765,232 @@ enc512done:
 	SUBQ	R10, SI
 	MOVQ	SI, ret+56(FP)
 	RET
+
+// The AVX2 kernels widen the SSSE3 ones to two 128-bit lanes and use the
+// same tables, broadcast to both lanes. VEX encodings throughout, ending in
+// VZEROUPPER before the SSSE3 kernel continues.
+
+// Y8 hi, Y9 lo, Y10 = 15. out has a nonzero class bit for every valid
+// character and zero otherwise.
+#define CLASSIFY256(x, out, t1, t2) \
+	VPAND	Y10, x, t1 \
+	VPSHUFB	t1, Y9, out \
+	VPSRLW	$4, x, t1 \
+	VPAND	Y10, t1, t1 \
+	VPSHUFB	t1, Y8, t2 \
+	VPAND	t2, out, out
+
+// Y11 delta, Y12 special, Y13 correction, Y14/Y15 multiply-add weights, Y7
+// pack. Each lane of x becomes 12 decoded bytes and four scratch bytes.
+#define TRANSLATE256(x, t1, t2) \
+	VPSRLW	$4, x, t1 \
+	VPAND	Y10, t1, t1 \
+	VPSHUFB	t1, Y11, t2 \
+	VPCMPEQB	Y12, x, t1 \
+	VPAND	Y13, t1, t1 \
+	VPADDB	t2, x, x \
+	VPADDB	t1, x, x \
+	VPMADDUBSW	Y14, x, x \
+	VPMADDWD	Y15, x, x \
+	VPSHUFB	Y7, x, x
+
+// Store both lanes of x as 24 bytes at off(DI), writing four scratch bytes
+// after them.
+#define STORE24(x, xl, off) \
+	VMOVDQU	xl, off(DI) \
+	VEXTRACTI128	$1, x, (off+12)(DI)
+
+// Leave in r a bit per invalid lane of Y0 and Y1 (64 characters).
+#define CLASSIFY64(r) \
+	CLASSIFY256(Y0, Y2, Y4, Y5) \
+	CLASSIFY256(Y1, Y3, Y4, Y5) \
+	VPMINUB	Y3, Y2, Y2 \
+	VPXOR	Y4, Y4, Y4 \
+	VPCMPEQB	Y4, Y2, Y2 \
+	VPMOVMSKB	Y2, r
+
+// func decodeAVX2(dst, src []byte, url bool) (read, written int)
+// Leading CR/LF, MIME lines (76 characters, then LF or CR/LF) and plain
+// 64-character blocks, each validated before any store; anything else
+// returns the remaining input to the SSSE3 kernel.
+TEXT ·decodeAVX2(SB), NOSPLIT, $0-72
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	MOVQ	DI, R11
+	LEAQ	decodeTablesSSSE3<>(SB), R9
+	VBROADCASTI128	0(R9), Y8
+	VBROADCASTI128	80(R9), Y7
+	VBROADCASTI128	96(R9), Y14
+	VBROADCASTI128	112(R9), Y15
+	VBROADCASTI128	128(R9), Y10
+	TESTQ	AX, AX
+	JNZ	d256url
+	VBROADCASTI128	16(R9), Y9
+	VBROADCASTI128	48(R9), Y11
+	VBROADCASTI128	144(R9), Y12
+	VBROADCASTI128	176(R9), Y13
+	JMP	d256lead
+d256url:
+	VBROADCASTI128	32(R9), Y9
+	VBROADCASTI128	64(R9), Y11
+	VBROADCASTI128	160(R9), Y12
+	VBROADCASTI128	192(R9), Y13
+d256lead:
+	TESTQ	CX, CX
+	JZ	d256mime
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	d256leadskip
+	CMPB	AL, $13
+	JNE	d256mime
+d256leadskip:
+	INCQ	SI
+	DECQ	CX
+	JMP	d256lead
+
+d256mime:
+	CMPQ	CX, $80
+	JLT	d256plain
+	CMPQ	DX, $57
+	JLT	d256plain
+	MOVBLZX	76(SI), AX
+	CMPB	AL, $10
+	JEQ	d256mimeblock
+	CMPB	AL, $13
+	JNE	d256plain
+d256mimeblock:
+	// The fringe vector reads four separator/next-line bytes, excluded
+	// from validation; its nine decoded bytes use exact stores.
+	// The VEX load zeroes Y6's upper lane; ANDL keeps lanes 0..11.
+	VMOVDQU	64(SI), X6
+	CLASSIFY256(Y6, Y2, Y4, Y5)
+	VPXOR	Y4, Y4, Y4
+	VPCMPEQB	Y4, Y2, Y2
+	VPMOVMSKB	Y2, BX
+	ANDL	$0x0fff, BX
+	VMOVDQU	(SI), Y0
+	VMOVDQU	32(SI), Y1
+	CLASSIFY64(AX)
+	ORL	BX, AX
+	JNZ	d256plain
+	TRANSLATE256(Y0, Y4, Y5)
+	TRANSLATE256(Y1, Y4, Y5)
+	TRANSLATE256(Y6, Y4, Y5)
+	STORE24(Y0, X0, 0)
+	STORE24(Y1, X1, 24)
+	VMOVQ	X6, R8
+	MOVQ	R8, 48(DI)
+	VPSRLDQ	$8, X6, X6
+	VMOVQ	X6, R8
+	MOVB	R8, 56(DI)
+	MOVBLZX	76(SI), AX
+	ADDQ	$77, SI
+	SUBQ	$77, CX
+	ADDQ	$57, DI
+	SUBQ	$57, DX
+	CMPB	AL, $13
+	JNE	d256mime
+	// At least three bytes remain after a 77-byte line.
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JNE	d256mime
+	INCQ	SI
+	DECQ	CX
+	JMP	d256mime
+
+d256plain:
+	CMPQ	CX, $64
+	JLT	d256done
+	CMPQ	DX, $52
+	JLT	d256done
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	d256plainskip
+	CMPB	AL, $13
+	JEQ	d256plainskip
+	VMOVDQU	(SI), Y0
+	VMOVDQU	32(SI), Y1
+	CLASSIFY64(AX)
+	TESTL	AX, AX
+	JNZ	d256done
+	TRANSLATE256(Y0, Y4, Y5)
+	TRANSLATE256(Y1, Y4, Y5)
+	STORE24(Y0, X0, 0)
+	STORE24(Y1, X1, 24)
+	ADDQ	$64, SI
+	SUBQ	$64, CX
+	ADDQ	$48, DI
+	SUBQ	$48, DX
+	JMP	d256plain
+d256plainskip:
+	INCQ	SI
+	DECQ	CX
+	JMP	d256plain
+
+d256done:
+	VZEROUPPER
+	SUBQ	R10, SI
+	SUBQ	R11, DI
+	MOVQ	SI, read+56(FP)
+	MOVQ	DI, written+64(FP)
+	RET
+
+// Y8 expand, Y9..Y12 sextet masks and multipliers, Y13 = 51, Y14 = 25, Y15
+// offsets. Encode 24 bytes at soff(SI), 12 per lane (reading 28), into 32
+// characters at doff(DI).
+#define ENCODE24(soff, doff, x, xl, t, u) \
+	VMOVDQU	soff(SI), xl \
+	VINSERTI128	$1, (soff+12)(SI), x, x \
+	VPSHUFB	Y8, x, x \
+	VPAND	Y9, x, t \
+	VPMULHUW	Y10, t, t \
+	VPAND	Y11, x, x \
+	VPMULLW	Y12, x, x \
+	VPOR	t, x, x \
+	VPSUBUSB	Y13, x, t \
+	VPCMPGTB	Y14, x, u \
+	VPSUBB	u, t, t \
+	VPSHUFB	t, Y15, u \
+	VPADDB	u, x, x \
+	VMOVDQU	x, doff(DI)
+
+// func encodeAVX2(dst, src []byte, url bool) int
+// Encodes 48 bytes into 64 characters per iteration while 52 bytes remain.
+TEXT ·encodeAVX2(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	LEAQ	encodeTablesSSSE3<>(SB), R9
+	VBROADCASTI128	0(R9), Y8
+	VBROADCASTI128	16(R9), Y9
+	VBROADCASTI128	32(R9), Y10
+	VBROADCASTI128	48(R9), Y11
+	VBROADCASTI128	64(R9), Y12
+	VBROADCASTI128	80(R9), Y13
+	VBROADCASTI128	96(R9), Y14
+	SHLQ	$4, AX
+	VBROADCASTI128	112(R9)(AX*1), Y15
+e256loop:
+	CMPQ	CX, $52
+	JLT	e256done
+	CMPQ	DX, $64
+	JLT	e256done
+	ENCODE24(0, 0, Y0, X0, Y1, Y2)
+	ENCODE24(24, 32, Y3, X3, Y4, Y5)
+	ADDQ	$48, SI
+	SUBQ	$48, CX
+	ADDQ	$64, DI
+	SUBQ	$64, DX
+	JMP	e256loop
+e256done:
+	VZEROUPPER
+	SUBQ	R10, SI
+	MOVQ	SI, ret+56(FP)
+	RET

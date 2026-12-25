@@ -153,3 +153,18 @@ func TestWideKernels(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkMask(b *testing.B) {
+	for _, size := range []int{64, 512, 1024, 4096} {
+		for _, align := range []int{0, 4} {
+			b.Run(fmt.Sprintf("%d/align-%d", size, align), func(b *testing.B) {
+				buf := make([]byte, size+64)[align : align+size]
+				b.SetBytes(int64(size))
+				b.ReportAllocs()
+				for range b.N {
+					Mask(buf, 0x12345678)
+				}
+			})
+		}
+	}
+}

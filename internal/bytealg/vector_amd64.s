@@ -181,3 +181,104 @@ header512bad:
 	VZEROUPPER
 	MOVB	$0, ret+24(FP)
 	RET
+
+// func maskAVX2(b []byte, key uint32)
+// Masks the multiple-of-32 prefix of b with 32-byte AVX2 vectors.
+TEXT ·maskAVX2(SB), NOSPLIT, $0-28
+	MOVQ	b_base+0(FP), DI
+	MOVQ	b_len+8(FP), CX
+	MOVL	key+24(FP), AX
+	VMOVD	AX, X0
+	VPBROADCASTD	X0, Y0
+	MOVQ	CX, DX
+	SHRQ	$7, DX
+	JZ	mask256x1
+mask256x4:
+	VPXOR	(DI), Y0, Y1
+	VPXOR	32(DI), Y0, Y2
+	VPXOR	64(DI), Y0, Y3
+	VPXOR	96(DI), Y0, Y4
+	VMOVDQU	Y1, (DI)
+	VMOVDQU	Y2, 32(DI)
+	VMOVDQU	Y3, 64(DI)
+	VMOVDQU	Y4, 96(DI)
+	ADDQ	$128, DI
+	DECQ	DX
+	JNZ	mask256x4
+mask256x1:
+	ANDQ	$96, CX
+	JZ	mask256done
+mask256loop:
+	VPXOR	(DI), Y0, Y1
+	VMOVDQU	Y1, (DI)
+	ADDQ	$32, DI
+	SUBQ	$32, CX
+	JNZ	mask256loop
+mask256done:
+	VZEROUPPER
+	RET
+
+// Y8 = 32, Y9 = HTAB, Y10 = DEL; x becomes all ones for allowed lanes.
+#define HEADEROK256(x, ok, t) \
+	VPMAXUB	Y8, x, ok \
+	VPCMPEQB	x, ok, ok \
+	VPCMPEQB	Y9, x, t \
+	VPOR	t, ok, ok \
+	VPCMPEQB	Y10, x, x \
+	VPANDN	ok, x, x
+
+// func headerAVX2(b []byte) bool
+// Validates the multiple-of-32 prefix of b; the caller checks the rest.
+TEXT ·headerAVX2(SB), NOSPLIT, $0-25
+	MOVQ	b_base+0(FP), SI
+	MOVQ	b_len+8(FP), CX
+	MOVL	$32, AX
+	VMOVD	AX, X8
+	VPBROADCASTB	X8, Y8
+	MOVL	$9, AX
+	VMOVD	AX, X9
+	VPBROADCASTB	X9, Y9
+	MOVL	$127, AX
+	VMOVD	AX, X10
+	VPBROADCASTB	X10, Y10
+	MOVQ	CX, DX
+	SHRQ	$7, DX
+	JZ	header256x1
+header256x4:
+	VMOVDQU	(SI), Y0
+	VMOVDQU	32(SI), Y1
+	VMOVDQU	64(SI), Y2
+	VMOVDQU	96(SI), Y3
+	HEADEROK256(Y0, Y4, Y12)
+	HEADEROK256(Y1, Y5, Y13)
+	HEADEROK256(Y2, Y6, Y14)
+	HEADEROK256(Y3, Y7, Y15)
+	VPAND	Y1, Y0, Y0
+	VPAND	Y3, Y2, Y2
+	VPAND	Y2, Y0, Y0
+	VPMOVMSKB	Y0, AX
+	CMPL	AX, $0xffffffff
+	JNE	header256bad
+	ADDQ	$128, SI
+	DECQ	DX
+	JNZ	header256x4
+header256x1:
+	ANDQ	$96, CX
+	JZ	header256good
+header256loop:
+	VMOVDQU	(SI), Y0
+	HEADEROK256(Y0, Y4, Y12)
+	VPMOVMSKB	Y0, AX
+	CMPL	AX, $0xffffffff
+	JNE	header256bad
+	ADDQ	$32, SI
+	SUBQ	$32, CX
+	JNZ	header256loop
+header256good:
+	VZEROUPPER
+	MOVB	$1, ret+24(FP)
+	RET
+header256bad:
+	VZEROUPPER
+	MOVB	$0, ret+24(FP)
+	RET
