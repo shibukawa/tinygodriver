@@ -49,8 +49,12 @@ values would add an ABI wrapper and an indirect call and make every
 argument escape. Rosetta 2 runs AVX2 without reporting it in CPUID; the
 256-bit kernels measured about half the speed of the 128-bit ones there, so
 Rosetta keeps SSE by default. `TINYGODRIVER_X86LEVEL=sse|avx2|avx512` forces
-a level in tests and benchmarks. CI tests SSE and AVX2 natively and AVX-512
-under Intel SDE emulating Sapphire Rapids.
+a level in tests and benchmarks. CI tests SSE and AVX2 natively, and
+AVX-512 natively when the runner exposes AVX-512 VBMI or else under Intel
+SDE emulating Sapphire Rapids. SDE on AMD hosts occasionally hung or once
+returned a wrong result in repeated runs that passed every time natively
+(20 of 20 on an Intel Xeon 6975P-C) and under SDE on Intel hosts, so SDE
+runs are time-limited and retried twice with a warning.
 
 The three levels on two GitHub runners (six rotated rounds of 300 ms
 samples, medians, GiB/s at 64 KiB unless noted):

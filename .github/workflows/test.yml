@@ -46,14 +46,20 @@ jobs:
         run: go test -tags force_tinygo_logic ./...
 
   # The amd64 SIMD packages select SSE, AVX2 or AVX-512 kernels at init.
-  # GitHub's x86 runners all have AVX2 but only some have AVX-512, so test
-  # the SSE and AVX2 kernels natively with TINYGODRIVER_X86LEVEL and the
-  # AVX-512 ones under Intel SDE emulating Sapphire Rapids (AVX-512
-  # F/BW/VBMI). TestLevel panics if a forced level exceeds the CPU and the
-  # x86cpu test fails if SDE's AVX-512 is not detected, so no kernel family
-  # can be skipped silently.
+  # GitHub's x86 runners all have AVX2 but only some expose AVX-512, so test
+  # the SSE and AVX2 kernels natively with TINYGODRIVER_X86LEVEL, and the
+  # AVX-512 ones natively when the runner has AVX-512 VBMI or else under
+  # Intel SDE emulating Sapphire Rapids. TestLevel panics if a forced level
+  # exceeds the CPU and the x86cpu test fails if AVX-512 VBMI is expected but
+  # not detected, so no kernel family can be skipped silently.
+  #
+  # On AMD hosts SDE occasionally hung (ignoring SIGTERM) or produced one
+  # wrong result in repeated runs, while the same tests passed natively on
+  # AVX-512 hardware every time; SDE runs are therefore time-limited and
+  # retried twice, and each retry is reported. A real kernel bug fails all
+  # three attempts.
   avx512:
-    name: go (ubuntu-latest, SIMD levels; AVX-512 under Intel SDE)
+    name: go (ubuntu-latest, SIMD levels)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -73,48 +79,37 @@ jobs:
           echo "SDE=$dir/sde64" >> "$GITHUB_ENV"
       - name: Host CPU
         run: grep -m1 'model name' /proc/cpuinfo; grep -o -w 'avx512[a-z_]*' /proc/cpuinfo | sort -u | tr '\n' ' ' || true; echo
-      - name: Test under SDE
+      - name: Test the AVX-512 kernels
         shell: bash
         env:
           TINYGODRIVER_EXPECT_AVX512VBMI: "1"
           TINYGODRIVER_X86LEVEL: avx512
         run: |
           set -euo pipefail
+          native=false
+          grep -q -w avx512vbmi /proc/cpuinfo && native=true
+          echo "native AVX-512 VBMI: $native"
           bin=$RUNNER_TEMP/tests
           mkdir -p "$bin"
           for pkg in internal/x86cpu internal/bytealg encoding/simdhex encoding/simdbase64; do
             name=${pkg//\//_}
             go test -c -o "$bin/$name.test" "./$pkg"
             echo "::group::$pkg"
-            (cd "$pkg" && "$SDE" -spr -- "$bin/$name.test" -test.v -test.count=1)
+            if $native; then
+              (cd "$pkg" && "$bin/$name.test" -test.v -test.count=1)
+            else
+              ok=false
+              for attempt in 1 2 3; do
+                if (cd "$pkg" && timeout -k 10 300 "$SDE" -spr -- "$bin/$name.test" -test.v -test.count=1); then
+                  ok=true
+                  break
+                fi
+                echo "::warning::$pkg failed under SDE (attempt $attempt)"
+              done
+              $ok
+            fi
             echo "::endgroup::"
           done
-      # TEMPORARY: repeat the AVX-512 Base64 tests to isolate a flaky
-      # failure; removed before merge.
-      - name: Repeat AVX-512 Base64 tests
-        if: always()
-        timeout-minutes: 20
-        shell: bash
-        env:
-          TINYGODRIVER_X86LEVEL: avx512
-        run: |
-          set +e
-          bin=$RUNNER_TEMP/tests/encoding_simdbase64.test
-          cd encoding/simdbase64
-          run() { # label, iterations, command...
-            local label=$1 n=$2; shift 2
-            for i in $(seq 1 "$n"); do
-              start=$SECONDS
-              timeout 90 "$@" -test.run 'TestLineModeMutations' -test.count=1 > "$RUNNER_TEMP/rep.log" 2>&1
-              rc=$?
-              echo "$label #$i: rc=$rc $((SECONDS-start))s"
-              [ $rc -ne 0 ] && grep -E 'failing case|mismatch|panic|fatal' "$RUNNER_TEMP/rep.log" | head -4
-            done
-          }
-          if grep -q -w avx512vbmi /proc/cpuinfo; then run native 30 "$bin"; fi
-          run SDE 15 "$SDE" -spr -- "$bin"
-          GODEBUG=asyncpreemptoff=1 run "SDE asyncpreemptoff" 15 "$SDE" -spr -- "$bin"
-          true
       - name: Test the SSE and AVX2 kernels natively
         shell: bash
         run: |
