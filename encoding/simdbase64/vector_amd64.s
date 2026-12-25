@@ -501,13 +501,41 @@ DATA	b64TablesAVX512<>+496(SB)/8, $0x2829272825262425
 DATA	b64TablesAVX512<>+504(SB)/8, $0x2e2f2d2e2b2c2a2b
 GLOBL	b64TablesAVX512<>(SB), RODATA|NOPTR, $512
 
+// Look up the low seven bits of x's characters; valid characters map below
+// 64 and everything else to 0x80, so OR with the input flags bad lanes in k.
+#define LOOKUP512(x, v, t, k) \
+	VMOVDQU64	x, v \
+	VPERMI2B	Z11, Z10, v \
+	VPORQ	x, v, t \
+	VPMOVB2M	t, k
+
+// Join v's sextets into 24-bit dwords, then gather their bytes in order.
+#define PACK512(v) \
+	VPMADDUBSW	Z12, v, v \
+	VPMADDWD	Z13, v, v \
+	VPERMB	v, Z14, v
+
 // func decodeAVX512(dst, src []byte, url bool) (read, written int)
 // Decodes 64-character blocks into 48 bytes with AVX-512 VBMI, following
 // Muła and Lemire's VPERMI2B lookup and multiply-add packing. CR/LF are
 // consumed when the characters before them form complete quanta; a block
 // with any other invalid character, or a quantum split by a separator,
-// returns the remaining input to the SSSE3 kernel untouched. Loads and the
-// masked stores stay inside both slices, and output never overtakes input.
+// returns the remaining input to the SSSE3 kernel untouched. Every store
+// follows validation of all the characters it decodes, loads and masked
+// stores stay inside both slices, and output never overtakes input.
+//
+// After a line of W <= 128 characters (a multiple of four) ends in a one-
+// or two-byte separator, line mode decodes each following line of that
+// shape in one iteration whose addresses depend only on W: scalar loads
+// check the separator, and the (W mod 64)-character tail uses masked loads
+// and stores. The general path's separator handling otherwise makes every
+// next address depend on a vector result. Any other line returns to the
+// general path at its start.
+//
+// Registers: SI/CX source and remaining length, DI/DX destination and
+// remaining length, R13 characters since the line started, R14 line width W
+// (0 outside line mode), R15 separator length | first byte<<8 | second<<16,
+// K6/K7 the line tail's input/output lanes, R12 all ones.
 TEXT ·decodeAVX512(SB), NOSPLIT, $0-72
 	MOVQ	dst_base+0(FP), DI
 	MOVQ	dst_len+8(FP), DX
@@ -532,23 +560,19 @@ TEXT ·decodeAVX512(SB), NOSPLIT, $0-72
 	MOVQ	$0xffffffffffff, AX
 	KMOVQ	AX, K1
 	MOVQ	$-1, R12
+	XORQ	R13, R13
+	XORQ	R14, R14
 dec512loop:
+	TESTQ	R14, R14
+	JNZ	dec512line
 	CMPQ	CX, $64
 	JLT	dec512done
 	CMPQ	DX, $48
 	JLT	dec512done
 	VMOVDQU8	(SI), Z0
-	// Look up the low seven bits; valid characters map below 64 and
-	// everything else to 0x80, so OR with the input flags bad lanes.
-	VMOVDQU64	Z0, Z1
-	VPERMI2B	Z11, Z10, Z1
-	VPORQ	Z0, Z1, Z2
-	VPMOVB2M	Z2, K2
+	LOOKUP512(Z0, Z1, Z2, K2)
 	KMOVQ	K2, BX
-	// Join sextets into 24-bit dwords, then gather their bytes in order.
-	VPMADDUBSW	Z12, Z1, Z1
-	VPMADDWD	Z13, Z1, Z1
-	VPERMB	Z1, Z14, Z1
+	PACK512(Z1)
 	TESTQ	BX, BX
 	JNZ	dec512irregular
 	VMOVDQU8	Z1, K1, (DI)
@@ -556,6 +580,7 @@ dec512loop:
 	SUBQ	$64, CX
 	ADDQ	$48, DI
 	SUBQ	$48, DX
+	ADDQ	$64, R13
 	JMP	dec512loop
 dec512irregular:
 	VPCMPEQB	Z15, Z0, K3
@@ -580,14 +605,118 @@ dec512irregular:
 	SUBQ	R8, CX
 	ADDQ	BX, DI
 	SUBQ	BX, DX
+	ADDQ	R8, R13
 	JMP	dec512loop
 dec512skip:
-	// Skip the run of separators starting at lane 0.
+	// Skip the run of separators at lane 0. A one- or two-byte run after
+	// a line of 4..128 characters enters line mode with that shape.
 	NOTQ	AX
 	TZCNTQ	AX, R8
+	CMPQ	R8, $2
+	JGT	dec512skipped
+	TESTQ	R13, R13
+	JZ	dec512skipped
+	CMPQ	R13, $128
+	JGT	dec512skipped
+	MOVQ	R13, R14
+	MOVBLZX	(SI), AX
+	SHLQ	$8, AX
+	ORQ	R8, AX
+	MOVQ	AX, R15
+	CMPQ	R8, $1
+	JEQ	dec512learned
+	MOVBLZX	1(SI), AX
+	SHLQ	$16, AX
+	ORQ	AX, R15
+dec512learned:
+	MOVQ	R14, AX
+	ANDQ	$63, AX
+	BZHIQ	AX, R12, BX
+	KMOVQ	BX, K6
+	SHRQ	$2, AX
+	LEAQ	(AX)(AX*2), AX
+	BZHIQ	AX, R12, BX
+	KMOVQ	BX, K7
+dec512skipped:
 	ADDQ	R8, SI
 	SUBQ	R8, CX
+	XORQ	R13, R13
 	JMP	dec512loop
+
+dec512line:
+	// The line and its separator must fit in src, its output in dst.
+	MOVQ	R15, AX
+	ANDQ	$3, AX
+	ADDQ	R14, AX
+	CMPQ	CX, AX
+	JLT	dec512leave
+	MOVQ	R14, BX
+	SHRQ	$2, BX
+	LEAQ	(BX)(BX*2), BX
+	CMPQ	DX, BX
+	JLT	dec512leave
+	MOVBLZX	(SI)(R14*1), AX
+	MOVQ	R15, R8
+	SHRQ	$8, R8
+	CMPB	AL, R8B
+	JNE	dec512leave
+	TESTQ	$2, R15
+	JZ	dec512lineblocks
+	MOVBLZX	1(SI)(R14*1), AX
+	SHRQ	$8, R8
+	CMPB	AL, R8B
+	JNE	dec512leave
+dec512lineblocks:
+	// Validate the tail and up to two whole blocks before any store.
+	MOVQ	R14, AX
+	ANDQ	$-64, AX
+	VMOVDQU8.Z	(SI)(AX*1), K6, Z4
+	LOOKUP512(Z4, Z5, Z6, K2)
+	KANDQ	K6, K2, K2
+	KMOVQ	K2, R8
+	CMPQ	AX, $64
+	JLT	dec512linecheck
+	VMOVDQU8	(SI), Z0
+	LOOKUP512(Z0, Z1, Z6, K3)
+	KMOVQ	K3, R13
+	ORQ	R13, R8
+	CMPQ	AX, $128
+	JLT	dec512linecheck
+	VMOVDQU8	64(SI), Z2
+	LOOKUP512(Z2, Z3, Z6, K3)
+	KMOVQ	K3, R13
+	ORQ	R13, R8
+dec512linecheck:
+	TESTQ	R8, R8
+	JNZ	dec512leave
+	MOVQ	AX, R8
+	SHRQ	$2, R8
+	LEAQ	(R8)(R8*2), R8
+	PACK512(Z5)
+	VMOVDQU8	Z5, K7, (DI)(R8*1)
+	CMPQ	AX, $64
+	JLT	dec512lineadvance
+	PACK512(Z1)
+	VMOVDQU8	Z1, K1, (DI)
+	CMPQ	AX, $128
+	JLT	dec512lineadvance
+	PACK512(Z3)
+	VMOVDQU8	Z3, K1, 48(DI)
+dec512lineadvance:
+	MOVQ	R15, AX
+	ANDQ	$3, AX
+	ADDQ	R14, AX
+	ADDQ	AX, SI
+	SUBQ	AX, CX
+	ADDQ	BX, DI
+	SUBQ	BX, DX
+	JMP	dec512line
+dec512leave:
+	// Decode this line, or stop, in the general path.
+	XORQ	R14, R14
+	XORQ	R13, R13
+	JMP	dec512loop
+
 dec512done:
 	VZEROUPPER
 	SUBQ	R10, SI

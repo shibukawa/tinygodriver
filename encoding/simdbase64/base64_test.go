@@ -480,3 +480,49 @@ func TestWideLineWidths(t *testing.T) {
 		}
 	}
 }
+
+// TestLineModeMutations targets the AVX-512 decoder's line mode, which is
+// learned from the first line and then decodes each line of the same width
+// and separator in one step: every byte of the second and third lines, and
+// their separators, is replaced, and lines are shortened, lengthened or
+// followed by blank lines.
+func TestLineModeMutations(t *testing.T) {
+	for _, pair := range encodings()[:2] {
+		plain := pair.std.EncodeToString(randomBytes(768))
+		for _, width := range []int{4, 32, 60, 64, 76, 100, 128} {
+			for _, separator := range []string{"\n", "\r\n", "\r"} {
+				var lines []string
+				for start := 0; start < len(plain); start += width {
+					lines = append(lines, plain[start:min(start+width, len(plain))])
+				}
+				src := []byte(strings.Join(lines, separator) + separator)
+				checkDecode(t, pair, src)
+				lineStart := width + len(separator)
+				for pos := lineStart; pos < min(len(src), 3*lineStart); pos++ {
+					for _, c := range []byte{'!', '=', '\n', '\r', 0x80 | 'A', 'A'} {
+						if src[pos] == c {
+							continue
+						}
+						mutated := bytes.Clone(src)
+						mutated[pos] = c
+						checkDecode(t, pair, mutated)
+					}
+				}
+				for _, line := range []int{1, 2, 5} {
+					if line >= len(lines)-1 {
+						continue
+					}
+					for _, change := range []func([]string) []string{
+						func(l []string) []string { l[line] = l[line][:len(l[line])-4]; return l },
+						func(l []string) []string { l[line] += "AAAA"; return l },
+						func(l []string) []string { l[line] += separator; return l },
+						func(l []string) []string { l[line] = ""; return l },
+					} {
+						changed := change(append([]string(nil), lines...))
+						checkDecode(t, pair, []byte(strings.Join(changed, separator)+separator))
+					}
+				}
+			}
+		}
+	}
+}
