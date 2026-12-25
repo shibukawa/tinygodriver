@@ -93,6 +93,7 @@ jobs:
       # failure; removed before merge.
       - name: Repeat AVX-512 Base64 tests
         if: always()
+        timeout-minutes: 20
         shell: bash
         env:
           TINYGODRIVER_X86LEVEL: avx512
@@ -100,17 +101,19 @@ jobs:
           set -uo pipefail
           bin=$RUNNER_TEMP/tests/encoding_simdbase64.test
           cd encoding/simdbase64
-          run() { # label, command...
-            local label=$1; shift
-            local fails=0
-            for i in $(seq 1 25); do
-              "$@" -test.run 'TestLineModeMutations|TestWideLineWidths|TestBatchDecodeCompatibility' -test.count=1 > "$RUNNER_TEMP/rep.log" 2>&1 || { fails=$((fails+1)); grep -E 'failing case|mismatch' "$RUNNER_TEMP/rep.log" | head -3; }
+          run() { # label, iterations, command...
+            local label=$1 n=$2; shift 2
+            for i in $(seq 1 "$n"); do
+              start=$SECONDS
+              timeout 90 "$@" -test.run 'TestLineModeMutations' -test.count=1 > "$RUNNER_TEMP/rep.log" 2>&1
+              rc=$?
+              echo "$label #$i: rc=$rc $((SECONDS-start))s"
+              [ $rc -ne 0 ] && grep -E 'failing case|mismatch|panic|fatal' "$RUNNER_TEMP/rep.log" | head -4
             done
-            echo "$label: $fails/25 failed"
           }
-          run "SDE" "$SDE" -spr -- "$bin"
-          GODEBUG=asyncpreemptoff=1 run "SDE asyncpreemptoff" "$SDE" -spr -- "$bin"
-          if grep -q -w avx512vbmi /proc/cpuinfo; then run "native" "$bin"; fi
+          if grep -q -w avx512vbmi /proc/cpuinfo; then run native 20 "$bin"; fi
+          run SDE 8 "$SDE" -spr -- "$bin"
+          GODEBUG=asyncpreemptoff=1 run "SDE asyncpreemptoff" 8 "$SDE" -spr -- "$bin"
       - name: Test the SSE and AVX2 kernels natively
         shell: bash
         run: |
