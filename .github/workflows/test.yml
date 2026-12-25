@@ -122,7 +122,7 @@ jobs:
           out=$RUNNER_TEMP/bench
           mkdir -p "$out"
           b64='^BenchmarkBase64$/(1024|65536)/optimized|^BenchmarkBase64LineBreaks$/.*/optimized'
-          hex='^BenchmarkHex$/(1024|65536)/.*selected=true'
+          hex='^BenchmarkHex$/(1024|65536)/.*/selected=true'
           ba='^BenchmarkByteKernels$/header/(256|4096)/selected=true'
           mask='^BenchmarkMask$/(512|1024|4096)/'
           for round in 1 2 3 4 5 6; do
