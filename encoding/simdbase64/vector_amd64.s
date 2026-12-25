@@ -1,0 +1,638 @@
+//go:build amd64 && !tinygo && !base64_c && !purego
+
+#include "textflag.h"
+
+// Go-assembler port of vector_tinygo.c's SSSE3 kernel. Every load and store
+// is bounded by the remaining slice lengths, and decoded output never
+// overtakes unread input, so decoding in place is safe. Neither function uses
+// a stack frame or calls another function. Callers check the CPU features first.
+
+// 0: hi
+DATA	decodeTablesSSSE3<>+0(SB)/8, $0x2010080402010000
+DATA	decodeTablesSSSE3<>+8(SB)/8, $0x0000000000000000
+// 16: lo std
+DATA	decodeTablesSSSE3<>+16(SB)/8, $0x3e3e3e3e3e3e3e2a
+DATA	decodeTablesSSSE3<>+24(SB)/8, $0x15141414153c3e3e
+// 32: lo url
+DATA	decodeTablesSSSE3<>+32(SB)/8, $0x3e3e3e3e3e3e3e2a
+DATA	decodeTablesSSSE3<>+40(SB)/8, $0x1c141514143c3e3e
+// 48: delta std
+DATA	decodeTablesSSSE3<>+48(SB)/8, $0xb9b9bfbf04130000
+DATA	decodeTablesSSSE3<>+56(SB)/8, $0x0000000000000000
+// 64: delta url
+DATA	decodeTablesSSSE3<>+64(SB)/8, $0xb9b9bfbf04110000
+DATA	decodeTablesSSSE3<>+72(SB)/8, $0x0000000000000000
+// 80: pack
+DATA	decodeTablesSSSE3<>+80(SB)/8, $0x090a040506000102
+DATA	decodeTablesSSSE3<>+88(SB)/8, $0xffffffff0c0d0e08
+// 96: madd1
+DATA	decodeTablesSSSE3<>+96(SB)/8, $0x0140014001400140
+DATA	decodeTablesSSSE3<>+104(SB)/8, $0x0140014001400140
+// 112: madd2
+DATA	decodeTablesSSSE3<>+112(SB)/8, $0x0001100000011000
+DATA	decodeTablesSSSE3<>+120(SB)/8, $0x0001100000011000
+// 128: mask15
+DATA	decodeTablesSSSE3<>+128(SB)/8, $0x0f0f0f0f0f0f0f0f
+DATA	decodeTablesSSSE3<>+136(SB)/8, $0x0f0f0f0f0f0f0f0f
+// 144: special std
+DATA	decodeTablesSSSE3<>+144(SB)/8, $0x2f2f2f2f2f2f2f2f
+DATA	decodeTablesSSSE3<>+152(SB)/8, $0x2f2f2f2f2f2f2f2f
+// 160: special url
+DATA	decodeTablesSSSE3<>+160(SB)/8, $0x5f5f5f5f5f5f5f5f
+DATA	decodeTablesSSSE3<>+168(SB)/8, $0x5f5f5f5f5f5f5f5f
+// 176: correction std
+DATA	decodeTablesSSSE3<>+176(SB)/8, $0xfdfdfdfdfdfdfdfd
+DATA	decodeTablesSSSE3<>+184(SB)/8, $0xfdfdfdfdfdfdfdfd
+// 192: correction url
+DATA	decodeTablesSSSE3<>+192(SB)/8, $0x2121212121212121
+DATA	decodeTablesSSSE3<>+200(SB)/8, $0x2121212121212121
+GLOBL	decodeTablesSSSE3<>(SB), RODATA|NOPTR, $208
+
+// 0: expand
+DATA	encodeTablesSSSE3<>+0(SB)/8, $0x0405030401020001
+DATA	encodeTablesSSSE3<>+8(SB)/8, $0x0a0b090a07080607
+// 16: mask1
+DATA	encodeTablesSSSE3<>+16(SB)/8, $0x0fc0fc000fc0fc00
+DATA	encodeTablesSSSE3<>+24(SB)/8, $0x0fc0fc000fc0fc00
+// 32: mul1
+DATA	encodeTablesSSSE3<>+32(SB)/8, $0x0400004004000040
+DATA	encodeTablesSSSE3<>+40(SB)/8, $0x0400004004000040
+// 48: mask2
+DATA	encodeTablesSSSE3<>+48(SB)/8, $0x003f03f0003f03f0
+DATA	encodeTablesSSSE3<>+56(SB)/8, $0x003f03f0003f03f0
+// 64: mul2
+DATA	encodeTablesSSSE3<>+64(SB)/8, $0x0100001001000010
+DATA	encodeTablesSSSE3<>+72(SB)/8, $0x0100001001000010
+// 80: 51
+DATA	encodeTablesSSSE3<>+80(SB)/8, $0x3333333333333333
+DATA	encodeTablesSSSE3<>+88(SB)/8, $0x3333333333333333
+// 96: 25
+DATA	encodeTablesSSSE3<>+96(SB)/8, $0x1919191919191919
+DATA	encodeTablesSSSE3<>+104(SB)/8, $0x1919191919191919
+// 112: offsets std
+DATA	encodeTablesSSSE3<>+112(SB)/8, $0xfcfcfcfcfcfc4741
+DATA	encodeTablesSSSE3<>+120(SB)/8, $0x0000f0edfcfcfcfc
+// 128: offsets url
+DATA	encodeTablesSSSE3<>+128(SB)/8, $0xfcfcfcfcfcfc4741
+DATA	encodeTablesSSSE3<>+136(SB)/8, $0x000020effcfcfcfc
+GLOBL	encodeTablesSSSE3<>(SB), RODATA|NOPTR, $144
+
+// X8 hi, X9 lo, X10 = 15. out has a nonzero class bit for every valid
+// character and zero otherwise.
+#define CLASSIFY(x, out, t1, t2) \
+	MOVO	x, t1 \
+	PAND	X10, t1 \
+	MOVO	X9, out \
+	PSHUFB	t1, out \
+	MOVO	x, t1 \
+	PSRLW	$4, t1 \
+	PAND	X10, t1 \
+	MOVO	X8, t2 \
+	PSHUFB	t1, t2 \
+	PAND	t2, out
+
+// X11 delta, X12 special, X13 correction, X14/X15 multiply-add weights, X7
+// pack. Replace x's characters with sextets, then pack each quantum into
+// three bytes: the first 12 bytes of x, followed by four scratch bytes.
+#define TRANSLATE(x, t1, t2) \
+	MOVO	x, t1 \
+	PSRLW	$4, t1 \
+	PAND	X10, t1 \
+	MOVO	X11, t2 \
+	PSHUFB	t1, t2 \
+	MOVO	x, t1 \
+	PCMPEQB	X12, t1 \
+	PAND	X13, t1 \
+	PADDB	t2, x \
+	PADDB	t1, x \
+	PMADDUBSW	X14, x \
+	PMADDWL	X15, x \
+	PSHUFB	X7, x
+
+// Leave in r a bit per invalid lane of the four vectors X0..X3.
+#define CLASSIFY4(r) \
+	CLASSIFY(X0, X4, X6, X7) \
+	CLASSIFY(X1, X5, X6, X7) \
+	PMINUB	X5, X4 \
+	CLASSIFY(X2, X5, X6, X7) \
+	PMINUB	X5, X4 \
+	CLASSIFY(X3, X5, X6, X7) \
+	PMINUB	X5, X4 \
+	PXOR	X5, X5 \
+	PCMPEQB	X4, X5 \
+	PMOVMSKB	X5, r
+
+// Translate and pack X0..X3 for the four stores at 0, 12, 24 and 36(DI);
+// the last writes four scratch bytes at 48..51 of dst. Register renaming
+// keeps the reused temporaries independent.
+#define STORE4 \
+	MOVOU	80(R9), X7 \
+	TRANSLATE(X0, X4, X5) \
+	TRANSLATE(X1, X4, X5) \
+	TRANSLATE(X2, X4, X5) \
+	TRANSLATE(X3, X4, X5)
+
+// func decodeSSSE3(dst, src []byte, url bool) (read, written int)
+TEXT ·decodeSSSE3(SB), NOSPLIT, $0-72
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	MOVQ	DI, R11
+	LEAQ	decodeTablesSSSE3<>(SB), R9
+	MOVOU	0(R9), X8
+	MOVOU	96(R9), X14
+	MOVOU	112(R9), X15
+	MOVOU	128(R9), X10
+	TESTQ	AX, AX
+	JNZ	urltables
+	MOVOU	16(R9), X9
+	MOVOU	48(R9), X11
+	MOVOU	144(R9), X12
+	MOVOU	176(R9), X13
+	JMP	tables
+urltables:
+	MOVOU	32(R9), X9
+	MOVOU	64(R9), X11
+	MOVOU	160(R9), X12
+	MOVOU	192(R9), X13
+tables:
+	CMPQ	CX, $256
+	JLT	small
+
+lead:
+	TESTQ	CX, CX
+	JZ	mime
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	leadskip
+	CMPB	AL, $13
+	JNE	mime
+leadskip:
+	INCQ	SI
+	DECQ	CX
+	JMP	lead
+
+	// MIME lines: 76 digits, then LF or CR/LF. The fifth vector reads four
+	// separator/next-line bytes, which are excluded from validation; its
+	// nine decoded bytes use exact stores.
+mime:
+	CMPQ	CX, $80
+	JLT	plain
+	CMPQ	DX, $57
+	JLT	plain
+	MOVBLZX	76(SI), AX
+	CMPB	AL, $10
+	JEQ	mimeblock
+	CMPB	AL, $13
+	JNE	plain
+mimeblock:
+	MOVOU	64(SI), X0
+	CLASSIFY(X0, X4, X6, X7)
+	PXOR	X5, X5
+	PCMPEQB	X4, X5
+	PMOVMSKB	X5, BX
+	ANDL	$0x0fff, BX
+	MOVOU	(SI), X0
+	MOVOU	16(SI), X1
+	MOVOU	32(SI), X2
+	MOVOU	48(SI), X3
+	CLASSIFY4(AX)
+	ORL	BX, AX
+	JNZ	plain
+	STORE4
+	MOVOU	X0, (DI)
+	MOVOU	X1, 12(DI)
+	MOVOU	X2, 24(DI)
+	MOVOU	X3, 36(DI)
+	MOVOU	64(SI), X0
+	TRANSLATE(X0, X4, X5)
+	MOVQ	X0, R8
+	MOVQ	R8, 48(DI)
+	PSRLDQ	$8, X0
+	MOVQ	X0, R8
+	MOVB	R8, 56(DI)
+	MOVBLZX	76(SI), AX
+	ADDQ	$77, SI
+	SUBQ	$77, CX
+	ADDQ	$57, DI
+	SUBQ	$57, DX
+	CMPB	AL, $13
+	JNE	mime
+	// At least three bytes remain after a 77-byte line.
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JNE	mime
+	INCQ	SI
+	DECQ	CX
+	JMP	mime
+
+	// Four vectors share one validity decision. A rejected block leaves
+	// output untouched and continues in the single-vector loop.
+plain:
+	CMPQ	CX, $64
+	JLT	small
+	CMPQ	DX, $52
+	JLT	small
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	plainskip
+	CMPB	AL, $13
+	JEQ	plainskip
+	MOVOU	(SI), X0
+	MOVOU	16(SI), X1
+	MOVOU	32(SI), X2
+	MOVOU	48(SI), X3
+	CLASSIFY4(AX)
+	TESTL	AX, AX
+	JNZ	small
+	STORE4
+	MOVOU	X0, (DI)
+	MOVOU	X1, 12(DI)
+	MOVOU	X2, 24(DI)
+	MOVOU	X3, 36(DI)
+	ADDQ	$64, SI
+	SUBQ	$64, CX
+	ADDQ	$48, DI
+	SUBQ	$48, DX
+	JMP	plain
+plainskip:
+	INCQ	SI
+	DECQ	CX
+	JMP	plain
+
+	// Single vectors, CR/LF between quanta and 12/8/4-digit fringes.
+small:
+	MOVOU	80(R9), X7
+smallloop:
+	CMPQ	CX, $16
+	JLT	smalltail
+	CMPQ	DX, $16
+	JLT	done
+	MOVOU	(SI), X0
+	CLASSIFY(X0, X4, X5, X6)
+	PXOR	X5, X5
+	PCMPEQB	X4, X5
+	PMOVMSKB	X5, BX
+	TRANSLATE(X0, X5, X6)
+	TESTL	BX, BX
+	JNZ	fringe
+	MOVOU	X0, (DI)
+	ADDQ	$16, SI
+	SUBQ	$16, CX
+	ADDQ	$12, DI
+	SUBQ	$12, DX
+	JMP	smallloop
+smallskip:
+	INCQ	SI
+	DECQ	CX
+	JMP	smallloop
+
+	// Fewer than 16 bytes remain; skip separators before returning so the
+	// scalar suffix starts at a digit, as after a rejected vector.
+smalltail:
+	TESTQ	CX, CX
+	JZ	done
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	smallskip
+	CMPB	AL, $13
+	JEQ	smallskip
+	JMP	done
+
+	// Check separators only after a vector fails validation.
+fringe:
+	MOVBLZX	(SI), AX
+	CMPB	AL, $10
+	JEQ	smallskip
+	CMPB	AL, $13
+	JEQ	smallskip
+	TESTL	$0x0fff, BX
+	JZ	fringe12
+	TESTL	$0x00ff, BX
+	JZ	fringe8
+	TESTL	$0x000f, BX
+	JNZ	done
+	MOVQ	X0, R8
+	MOVW	R8, (DI)
+	SHRQ	$16, R8
+	MOVB	R8, 2(DI)
+	ADDQ	$4, SI
+	SUBQ	$4, CX
+	ADDQ	$3, DI
+	SUBQ	$3, DX
+	JMP	smallloop
+fringe8:
+	MOVQ	X0, R8
+	MOVL	R8, (DI)
+	SHRQ	$32, R8
+	MOVW	R8, 4(DI)
+	ADDQ	$8, SI
+	SUBQ	$8, CX
+	ADDQ	$6, DI
+	SUBQ	$6, DX
+	JMP	smallloop
+fringe12:
+	MOVQ	X0, R8
+	MOVQ	R8, (DI)
+	PSRLDQ	$8, X0
+	MOVQ	X0, R8
+	MOVB	R8, 8(DI)
+	ADDQ	$12, SI
+	SUBQ	$12, CX
+	ADDQ	$9, DI
+	SUBQ	$9, DX
+	JMP	smallloop
+
+done:
+	SUBQ	R10, SI
+	SUBQ	R11, DI
+	MOVQ	SI, read+56(FP)
+	MOVQ	DI, written+64(FP)
+	RET
+
+// X8 expand, X9..X12 sextet masks and multipliers, X13 = 51, X14 = 25, X15
+// offsets. Encode the 12 bytes at off(SI) (loading 16) into 16 characters.
+// Muła's multiply-shift split forms the sextets; saturating v-51, plus one
+// for v > 25, selects one of 14 offsets that map sextets to characters.
+#define ENCODE12(soff, doff, x, t, u) \
+	MOVOU	soff(SI), x \
+	PSHUFB	X8, x \
+	MOVO	x, t \
+	PAND	X9, t \
+	PMULHUW	X10, t \
+	PAND	X11, x \
+	PMULLW	X12, x \
+	POR	t, x \
+	MOVO	x, t \
+	PSUBUSB	X13, t \
+	MOVO	x, u \
+	PCMPGTB	X14, u \
+	PSUBB	u, t \
+	MOVO	X15, u \
+	PSHUFB	t, u \
+	PADDB	u, x \
+	MOVOU	x, doff(DI)
+
+// func encodeSSSE3(dst, src []byte, url bool) int
+TEXT ·encodeSSSE3(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	LEAQ	encodeTablesSSSE3<>(SB), R9
+	MOVOU	0(R9), X8
+	MOVOU	16(R9), X9
+	MOVOU	32(R9), X10
+	MOVOU	48(R9), X11
+	MOVOU	64(R9), X12
+	MOVOU	80(R9), X13
+	MOVOU	96(R9), X14
+	MOVOU	112(R9), X15
+	TESTQ	AX, AX
+	JZ	encode48
+	MOVOU	128(R9), X15
+	// Four 16-byte loads at 12-byte strides read 52 bytes and consume 48.
+encode48:
+	CMPQ	CX, $52
+	JLT	encode12
+	CMPQ	DX, $64
+	JLT	encode12
+	ENCODE12(0, 0, X0, X1, X2)
+	ENCODE12(12, 16, X3, X4, X5)
+	ENCODE12(24, 32, X0, X1, X2)
+	ENCODE12(36, 48, X3, X4, X5)
+	ADDQ	$48, SI
+	SUBQ	$48, CX
+	ADDQ	$64, DI
+	SUBQ	$64, DX
+	JMP	encode48
+
+	// Load 16 bytes and consume 12, leaving at most 15 bytes to scalar code.
+encode12:
+	CMPQ	CX, $16
+	JLT	encdone
+	CMPQ	DX, $16
+	JLT	encdone
+	ENCODE12(0, 0, X0, X1, X2)
+	ADDQ	$12, SI
+	SUBQ	$12, CX
+	ADDQ	$16, DI
+	SUBQ	$16, DX
+	JMP	encode12
+encdone:
+	SUBQ	R10, SI
+	MOVQ	SI, ret+56(FP)
+	RET
+
+// 0: standard decode values (128), 0x80 for invalid characters
+DATA	b64TablesAVX512<>+0(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+8(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+16(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+24(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+32(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+40(SB)/8, $0x3f8080803e808080
+DATA	b64TablesAVX512<>+48(SB)/8, $0x3b3a393837363534
+DATA	b64TablesAVX512<>+56(SB)/8, $0x8080808080803d3c
+DATA	b64TablesAVX512<>+64(SB)/8, $0x0605040302010080
+DATA	b64TablesAVX512<>+72(SB)/8, $0x0e0d0c0b0a090807
+DATA	b64TablesAVX512<>+80(SB)/8, $0x161514131211100f
+DATA	b64TablesAVX512<>+88(SB)/8, $0x8080808080191817
+DATA	b64TablesAVX512<>+96(SB)/8, $0x201f1e1d1c1b1a80
+DATA	b64TablesAVX512<>+104(SB)/8, $0x2827262524232221
+DATA	b64TablesAVX512<>+112(SB)/8, $0x302f2e2d2c2b2a29
+DATA	b64TablesAVX512<>+120(SB)/8, $0x8080808080333231
+// 128: URL decode values (128)
+DATA	b64TablesAVX512<>+128(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+136(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+144(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+152(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+160(SB)/8, $0x8080808080808080
+DATA	b64TablesAVX512<>+168(SB)/8, $0x80803e8080808080
+DATA	b64TablesAVX512<>+176(SB)/8, $0x3b3a393837363534
+DATA	b64TablesAVX512<>+184(SB)/8, $0x8080808080803d3c
+DATA	b64TablesAVX512<>+192(SB)/8, $0x0605040302010080
+DATA	b64TablesAVX512<>+200(SB)/8, $0x0e0d0c0b0a090807
+DATA	b64TablesAVX512<>+208(SB)/8, $0x161514131211100f
+DATA	b64TablesAVX512<>+216(SB)/8, $0x3f80808080191817
+DATA	b64TablesAVX512<>+224(SB)/8, $0x201f1e1d1c1b1a80
+DATA	b64TablesAVX512<>+232(SB)/8, $0x2827262524232221
+DATA	b64TablesAVX512<>+240(SB)/8, $0x302f2e2d2c2b2a29
+DATA	b64TablesAVX512<>+248(SB)/8, $0x8080808080333231
+// 256: pack: byte j of 48 from the reversed 24-bit quanta
+DATA	b64TablesAVX512<>+256(SB)/8, $0x090a040506000102
+DATA	b64TablesAVX512<>+264(SB)/8, $0x161011120c0d0e08
+DATA	b64TablesAVX512<>+272(SB)/8, $0x1c1d1e18191a1415
+DATA	b64TablesAVX512<>+280(SB)/8, $0x292a242526202122
+DATA	b64TablesAVX512<>+288(SB)/8, $0x363031322c2d2e28
+DATA	b64TablesAVX512<>+296(SB)/8, $0x3c3d3e38393a3435
+DATA	b64TablesAVX512<>+304(SB)/8, $0x0000000000000000
+DATA	b64TablesAVX512<>+312(SB)/8, $0x0000000000000000
+// 320: standard alphabet
+DATA	b64TablesAVX512<>+320(SB)/8, $0x4847464544434241
+DATA	b64TablesAVX512<>+328(SB)/8, $0x504f4e4d4c4b4a49
+DATA	b64TablesAVX512<>+336(SB)/8, $0x5857565554535251
+DATA	b64TablesAVX512<>+344(SB)/8, $0x6665646362615a59
+DATA	b64TablesAVX512<>+352(SB)/8, $0x6e6d6c6b6a696867
+DATA	b64TablesAVX512<>+360(SB)/8, $0x767574737271706f
+DATA	b64TablesAVX512<>+368(SB)/8, $0x333231307a797877
+DATA	b64TablesAVX512<>+376(SB)/8, $0x2f2b393837363534
+// 384: URL alphabet
+DATA	b64TablesAVX512<>+384(SB)/8, $0x4847464544434241
+DATA	b64TablesAVX512<>+392(SB)/8, $0x504f4e4d4c4b4a49
+DATA	b64TablesAVX512<>+400(SB)/8, $0x5857565554535251
+DATA	b64TablesAVX512<>+408(SB)/8, $0x6665646362615a59
+DATA	b64TablesAVX512<>+416(SB)/8, $0x6e6d6c6b6a696867
+DATA	b64TablesAVX512<>+424(SB)/8, $0x767574737271706f
+DATA	b64TablesAVX512<>+432(SB)/8, $0x333231307a797877
+DATA	b64TablesAVX512<>+440(SB)/8, $0x5f2d393837363534
+// 448: encode input shuffle: bytes 1, 0, 2, 1 of each triple
+DATA	b64TablesAVX512<>+448(SB)/8, $0x0405030401020001
+DATA	b64TablesAVX512<>+456(SB)/8, $0x0a0b090a07080607
+DATA	b64TablesAVX512<>+464(SB)/8, $0x10110f100d0e0c0d
+DATA	b64TablesAVX512<>+472(SB)/8, $0x1617151613141213
+DATA	b64TablesAVX512<>+480(SB)/8, $0x1c1d1b1c191a1819
+DATA	b64TablesAVX512<>+488(SB)/8, $0x222321221f201e1f
+DATA	b64TablesAVX512<>+496(SB)/8, $0x2829272825262425
+DATA	b64TablesAVX512<>+504(SB)/8, $0x2e2f2d2e2b2c2a2b
+GLOBL	b64TablesAVX512<>(SB), RODATA|NOPTR, $512
+
+// func decodeAVX512(dst, src []byte, url bool) (read, written int)
+// Decodes 64-character blocks into 48 bytes with AVX-512 VBMI, following
+// Muła and Lemire's VPERMI2B lookup and multiply-add packing. CR/LF are
+// consumed when the characters before them form complete quanta; a block
+// with any other invalid character, or a quantum split by a separator,
+// returns the remaining input to the SSSE3 kernel untouched. Loads and the
+// masked stores stay inside both slices, and output never overtakes input.
+TEXT ·decodeAVX512(SB), NOSPLIT, $0-72
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	MOVQ	DI, R11
+	LEAQ	b64TablesAVX512<>(SB), R9
+	SHLQ	$7, AX
+	VMOVDQU64	(R9)(AX*1), Z10
+	VMOVDQU64	64(R9)(AX*1), Z11
+	VMOVDQU64	256(R9), Z14
+	MOVL	$0x01400140, AX
+	VPBROADCASTD	AX, Z12
+	MOVL	$0x00011000, AX
+	VPBROADCASTD	AX, Z13
+	MOVL	$10, AX
+	VPBROADCASTB	AX, Z15
+	MOVL	$13, AX
+	VPBROADCASTB	AX, Z16
+	MOVQ	$0xffffffffffff, AX
+	KMOVQ	AX, K1
+	MOVQ	$-1, R12
+dec512loop:
+	CMPQ	CX, $64
+	JLT	dec512done
+	CMPQ	DX, $48
+	JLT	dec512done
+	VMOVDQU8	(SI), Z0
+	// Look up the low seven bits; valid characters map below 64 and
+	// everything else to 0x80, so OR with the input flags bad lanes.
+	VMOVDQU64	Z0, Z1
+	VPERMI2B	Z11, Z10, Z1
+	VPORQ	Z0, Z1, Z2
+	VPMOVB2M	Z2, K2
+	KMOVQ	K2, BX
+	// Join sextets into 24-bit dwords, then gather their bytes in order.
+	VPMADDUBSW	Z12, Z1, Z1
+	VPMADDWD	Z13, Z1, Z1
+	VPERMB	Z1, Z14, Z1
+	TESTQ	BX, BX
+	JNZ	dec512irregular
+	VMOVDQU8	Z1, K1, (DI)
+	ADDQ	$64, SI
+	SUBQ	$64, CX
+	ADDQ	$48, DI
+	SUBQ	$48, DX
+	JMP	dec512loop
+dec512irregular:
+	VPCMPEQB	Z15, Z0, K3
+	VPCMPEQB	Z16, Z0, K4
+	KORQ	K3, K4, K3
+	KMOVQ	K3, AX
+	TZCNTQ	BX, R8
+	BTQ	R8, AX
+	JCC	dec512done
+	TESTQ	R8, R8
+	JZ	dec512skip
+	TESTQ	$3, R8
+	JNZ	dec512done
+	// R8 valid characters precede the separator: store their R8/4*3 bytes.
+	MOVQ	R8, BX
+	SHRQ	$2, BX
+	LEAQ	(BX)(BX*2), BX
+	BZHIQ	BX, R12, AX
+	KMOVQ	AX, K5
+	VMOVDQU8	Z1, K5, (DI)
+	ADDQ	R8, SI
+	SUBQ	R8, CX
+	ADDQ	BX, DI
+	SUBQ	BX, DX
+	JMP	dec512loop
+dec512skip:
+	// Skip the run of separators starting at lane 0.
+	NOTQ	AX
+	TZCNTQ	AX, R8
+	ADDQ	R8, SI
+	SUBQ	R8, CX
+	JMP	dec512loop
+dec512done:
+	VZEROUPPER
+	SUBQ	R10, SI
+	SUBQ	R11, DI
+	MOVQ	SI, read+56(FP)
+	MOVQ	DI, written+64(FP)
+	RET
+
+// func encodeAVX512(dst, src []byte, url bool) int
+// Encodes 48-byte blocks into 64 characters with AVX-512 VBMI: VPERMB
+// arranges each triple as bytes 1, 0, 2, 1, VPMULTISHIFTQB extracts the four
+// sextets and a second VPERMB, which uses only the low six index bits, maps
+// them to the alphabet. The masked load reads exactly 48 bytes.
+TEXT ·encodeAVX512(SB), NOSPLIT, $0-64
+	MOVQ	dst_base+0(FP), DI
+	MOVQ	dst_len+8(FP), DX
+	MOVQ	src_base+24(FP), SI
+	MOVQ	src_len+32(FP), CX
+	MOVBLZX	url+48(FP), AX
+	MOVQ	SI, R10
+	LEAQ	b64TablesAVX512<>(SB), R9
+	SHLQ	$6, AX
+	VMOVDQU64	320(R9)(AX*1), Z12
+	VMOVDQU64	448(R9), Z10
+	MOVQ	$0x3036242a1016040a, AX
+	VPBROADCASTQ	AX, Z11
+	MOVQ	$0xffffffffffff, AX
+	KMOVQ	AX, K1
+enc512loop:
+	CMPQ	CX, $48
+	JLT	enc512done
+	CMPQ	DX, $64
+	JLT	enc512done
+	VMOVDQU8.Z	(SI), K1, Z0
+	VPERMB	Z0, Z10, Z0
+	VPMULTISHIFTQB	Z0, Z11, Z0
+	VPERMB	Z12, Z0, Z0
+	VMOVDQU8	Z0, (DI)
+	ADDQ	$48, SI
+	SUBQ	$48, CX
+	ADDQ	$64, DI
+	SUBQ	$64, DX
+	JMP	enc512loop
+enc512done:
+	VZEROUPPER
+	SUBQ	R10, SI
+	MOVQ	SI, ret+56(FP)
+	RET

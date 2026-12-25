@@ -1,5 +1,49 @@
 # SIMD and decoder improvements — 2026-10-20
 
+**Update 2026-12-25: Go assembly everywhere.** No package uses
+`simd/archsimd` any more, and no build needs `GOEXPERIMENT=simd`. The
+remaining `archsimd` kernels — `internal/bytealg` on both architectures and
+the amd64 Base64 and hex backends — are now Go assembly: NEON on arm64, SSE2
+for `bytealg` and hex on amd64 (the GOAMD64=v1 baseline, no CPU check) and
+SSSE3 behind a CPUID check for Base64 on amd64. The `purego` tag selects the
+scalar/standard-library paths. Reasons: `archsimd` lacks structured
+loads/stores, shift-insert and multi-register TBL on arm64; the experiment is
+off in ordinary builds, so default amd64 builds never used SIMD; and Go 1.28
+enables only a stable `archsimd` subset by default, available only to modules
+declaring `go 1.28`, so the old `bytealg` code failed to build under Go 1.28rc1
+with `GOEXPERIMENT=simd`, and the Base64/hex amd64 code used methods outside
+that subset.
+
+Go 1.28rc1's `encoding/base64` and `encoding/hex` remain scalar (small
+bounds-check and buffer changes only), so the Base64 and hex kernels were not
+rewritten. Apple M1, darwin/arm64, `GOMAXPROCS=1`, five 300 ms samples,
+medians, binary GiB/s:
+
+| 64 KiB | Go 1.28rc1 standard library | this repository (Go 1.28rc1) |
+|---|---:|---:|
+| Base64 encode | 2.08 | 18.19 |
+| Base64 decode, plain | 2.07 | 9.49 |
+| Base64 decode, MIME 76/LF | 1.47 | 8.90 |
+| hex encode | 1.70 | 23.71 |
+| hex decode | 1.61 | 13.36 |
+
+`bytealg` on the same M1 against the previous `archsimd` kernel (Go 1.27.3,
+`GOEXPERIMENT=simd`): header validation rises from 14.88 to 18.55 GiB/s at
+256 bytes and from 17.43 to 25.56 GiB/s at 4 KiB. WebSocket masking is
+unchanged at 16, 32 and 1024 bytes (±2%) but 13% slower at 512 bytes
+(12.38 → 14.04 ns). A `Mask`-only microbenchmark varies by ±15% in both
+directions with size and alignment (geometric mean −1.4%); no loop form
+(LD1/ST1 ×4, LDP/STP Q, interleaved LDR/STR Q, PCALIGN) changed the 512-byte
+case. Under Rosetta (not native amd64 performance), the new amd64 assembly
+against the old AVX2 `archsimd` kernels: Base64 +30–90%, hex 1.8–7.8× and
+header validation 2.5–4.4×.
+
+Verification: native arm64 and Rosetta amd64 (`GOAMD64=v1`) tests with
+Go 1.27.3 and Go 1.28rc1 (with and without `GOEXPERIMENT=simd`), `purego`,
+the `*_c` Clang backends, TinyGo 0.45.0 and `go vet` for linux, windows,
+386 and wasip1. Fuzzing on Rosetta covered hex for 15 s and Base64 for 30 s.
+The rest of this document describes the 2026-10-20 measurements and backends.
+
 The shared zstd decoder now interleaves its four independent Huffman streams.
 TinyGo also reloads bit windows with an overlapping 64-bit read. Standard Go's
 compact refill remains eligible for inlining: using the larger reload there
@@ -183,8 +227,8 @@ kernels. The streaming and dump adapters delegate to the standard library.
 ## Backend selection and verification
 
 The shared [byte kernels](internal/bytealg/README.md) use NEON on arm64.
-Go's amd64 path checks AVX2 at runtime; the C amd64 path requires only baseline
-SSE2. Ordinary Go, unsupported architectures, and TinyGo builds without cgo
+Since 2026-12-25 Go's amd64 path is SSE2 assembly (it previously checked AVX2
+at runtime); the C amd64 path also requires only baseline SSE2. Ordinary Go, unsupported architectures, and TinyGo builds without cgo
 retain their scalar/standard-library paths. All loads and stores remain inside
 the provided slice's length.
 
@@ -208,9 +252,9 @@ Verification completed:
 ## Reproduction
 
 ```sh
-GOEXPERIMENT=simd go test ./internal/bytealg -run '^$' \
+go test ./internal/bytealg -run '^$' \
   -bench '^BenchmarkByteKernels$' -benchmem -benchtime=300ms -count=5
-GOEXPERIMENT=simd go test ./websocket -run '^$' \
+go test ./websocket -run '^$' \
   -bench '^BenchmarkMaskBytes$/^size-(16|32|512|1024)$/^align-4$/^word$' \
   -benchmem -benchtime=300ms -count=5
 go test -tags force_tinygo_logic ./compress/zstd -run '^$' \

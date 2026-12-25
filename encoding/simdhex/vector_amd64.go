@@ -1,44 +1,44 @@
-//go:build goexperiment.simd && amd64 && !tinygo && !hex_c
+//go:build amd64 && !tinygo && !hex_c && !purego
 
 package simdhex
 
-import "simd/archsimd"
+import "github.com/shibukawa/tinygodriver/internal/x86cpu"
 
-var vectorAvailable = archsimd.X86.AVX2()
+// Go assembly kernels. The SSE2 ones need only the amd64 baseline
+// (GOAMD64=v1), so neither a GOEXPERIMENT nor a CPU check is needed; inputs of
+// at least 256 raw bytes (or 512 characters) use AVX-512 VBMI where available.
+const vectorAvailable = true
 
-type hexEncoder struct{ mask, zero, nine, correction archsimd.Uint16x8 }
+var useAVX512 = x86cpu.HasAVX512VBMI
 
-func newHexEncoder() hexEncoder {
-	return hexEncoder{archsimd.BroadcastUint16x8(15), archsimd.BroadcastUint16x8('0'), archsimd.BroadcastUint16x8(9), archsimd.BroadcastUint16x8(39)}
+//go:noescape
+func encodeSSE2(dst, src []byte) int
+
+//go:noescape
+func decodeSSE2(dst, src []byte) int
+
+//go:noescape
+func encodeAVX512(dst, src []byte) int
+
+//go:noescape
+func decodeAVX512(dst, src []byte) int
+
+// The AVX-512 kernels stop at 64-byte (128-character) or 64-character block
+// boundaries and before a rejected block; the SSE2 kernels then continue in
+// their 16-byte and 32-character blocks, so the combined counts match the
+// SSE2 contract exactly.
+func encodeVector(dst, src []byte) int {
+	n := 0
+	if useAVX512 && len(src) >= 256 {
+		n = encodeAVX512(dst, src)
+	}
+	return n + encodeSSE2(dst[2*n:], src[n:])
 }
 
-func (e hexEncoder) digits(x archsimd.Uint16x8) archsimd.Uint8x16 {
-	hi, lo := x.ShiftAllRight(4), x.And(e.mask)
-	hi = hi.Add(e.zero).Add(e.correction.Masked(hi.Greater(e.nine)))
-	lo = lo.Add(e.zero).Add(e.correction.Masked(lo.Greater(e.nine)))
-	return hi.Or(lo.ShiftAllLeft(8)).ReshapeToUint8s()
-}
-
-func (e hexEncoder) store(dst *[32]byte, x archsimd.Uint8x16) {
-	e.digits(x.ExtendLo8ToUint16()).StoreArray((*[16]byte)(dst[:16]))
-	e.digits(x.ConcatShiftBytesRight(x, 8).ExtendLo8ToUint16()).StoreArray((*[16]byte)(dst[16:]))
-}
-
-func allValid(x archsimd.Uint8x16) bool {
-	return x.Equal(archsimd.BroadcastUint8x16(0)).ToBits() == 0
-}
-
-var packWeights = [16]int8{16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1}
-var packOrder = [16]int8{0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15}
-
-// packHex joins each pair of nibble values into one byte. VPMADDUBSW forms
-// x[2i]*16 + x[2i+1] in word i, at most 255, so it never saturates; y's words
-// move to the high bytes and one VPSHUFB deinterleaves the result into x's
-// eight bytes followed by y's. AVX2 has no unsigned word-to-byte narrowing:
-// archsimd's SaturateToUint8 is VPMOVUSWB, an AVX-512 instruction, which
-// faulted behind this file's AVX2 guard.
-func packHex(x, y archsimd.Uint8x16) archsimd.Uint8x16 {
-	weights := archsimd.LoadInt8x16Array(&packWeights)
-	xw, yw := x.DotProductPairsSaturated(weights), y.DotProductPairsSaturated(weights)
-	return xw.Or(yw.ShiftAllLeft(8)).AsUint8x16().PermuteOrZero(archsimd.LoadInt8x16Array(&packOrder))
+func decodeVector(dst, src []byte) int {
+	n := 0
+	if useAVX512 && len(src) >= 512 {
+		n = decodeAVX512(dst, src)
+	}
+	return n + decodeSSE2(dst[n/2:], src[n:])
 }

@@ -26,15 +26,14 @@ input string without copying it. No decoder writes to its source.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, 128-bit NEON; no experiment needed |
-| Go, `GOEXPERIMENT=simd`, amd64 with AVX2 | `simd/archsimd`, 128-bit vectors; runtime CPU check |
-| Go with the `purego` tag on arm64, amd64 without the experiment or AVX2, other architectures | Standard library |
+| Go, amd64 with SSSE3 | Go assembly, 128-bit vectors; runtime CPUID check, no experiment needed |
+| Go with the `purego` tag, amd64 without SSSE3, other architectures | Standard library |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors and NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 with SSSE3 | Clang vectors and SSSE3; runtime CPUID check |
 | Other TinyGo targets, cgo disabled, or amd64 without SSSE3 | Standard library |
 
 ```sh
-go build ./your/app                     # arm64
-GOEXPERIMENT=simd go build ./your/app   # amd64
+go build ./your/app
 tinygo build -opt=2 -o app ./your/app
 ```
 
@@ -102,12 +101,18 @@ directly to that small loop. A two-block, 128-character decode loop was
 measured and rejected: it was no faster, because the out-of-order core already
 overlaps consecutive blocks.
 
-The Go amd64 `archsimd` encoder keeps its packer within the compiler's
-four-field SSA limit and holds constants outside the loop. Fixed-size array
-views of already-checked slices remove redundant bounds checks and pointer
-adjustment for each vector in a batch. The direct Array load/store intrinsics
-and combined translate/pack/store expressions also avoid NOPs that Go 1.27
-inserts for unmatched inline markers.
+Go on amd64 uses an assembly port of the C backend's SSSE3 algorithm in
+`vector_amd64.s`, guarded by CPUID. It replaces the `simd/archsimd` backend,
+which needed `GOEXPERIMENT=simd` and AVX2 and no longer builds on Go 1.28 with
+this module's `go 1.27` directive (Go 1.28 enables only a stable `archsimd`
+subset by default, and that backend used methods outside it). The decoder
+packs each quantum with PMADDUBSW and PMADDWD followed by one PSHUFB, instead
+of the C backend's eight 32-bit shift/mask operations. The encoder splits
+sextets with Wojciech Muła's PMULHUW/PMULLW method and maps them to
+characters with a 14-entry PSHUFB offset table. Constants that the bulk
+validation does not need stay in registers; the pack shuffle reloads from L1
+after each successful validation. Register renaming keeps the reused
+temporaries of the four-vector batches independent.
 
 TinyGo explicitly inlines the packing helpers: its default size optimization
 otherwise outlines them and inserts a function call for every vector. Its
@@ -136,7 +141,7 @@ use this package. Mbed TLS's internal PEM codec is separate and unchanged.
 ```sh
 go test ./encoding/simdbase64
 go test -tags=purego ./encoding/simdbase64
-GOEXPERIMENT=simd go test ./encoding/simdbase64
+GOARCH=amd64 go test ./encoding/simdbase64   # Rosetta on Apple silicon
 CC=clang go test -tags=base64_c ./encoding/simdbase64
 tinygo test ./encoding/simdbase64
 clang -O2 -g -fsanitize=address,undefined \
@@ -176,9 +181,12 @@ default `-opt=z` and `-opt=2`. Go's assembly backend passed in default and
 path. The assembly also passed natively on linux/arm64 with Go 1.27.2 in an
 OrbStack container; windows/arm64 was only compiled and vetted. Go and TinyGo
 also passed the WASI scalar path.
-The x86 C kernels ran under Rosetta. The Go amd64 SIMD backend was
-cross-compiled and its CPU fallback ran under Rosetta; that environment did
-not expose AVX2, so native execution of the Go AVX2 kernel is unverified.
+The x86 C kernels ran under Rosetta. On 2026-12-25 the Go amd64 SSSE3
+assembly passed the full suite, `TestVectorKernels` and a 30-second fuzz run
+under Rosetta on macOS 27 (Go 1.27.3 and Go 1.28rc1), with `GOAMD64=v1`; the
+CI's ubuntu-latest job runs it natively. Rosetta exposes SSSE3, AVX and AVX2
+but no AVX-512, so `GOAMD64=v3` test binaries also build but this machine
+cannot execute them, and Rosetta timings are not native amd64 performance.
 
 The affected Go callers passed their regression suites. TinyGo passed JWT,
 WebSocket and fasthttp suites, plus Datastore's value-codec tests. On this

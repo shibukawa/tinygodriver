@@ -19,6 +19,10 @@ env:
   TINYGO_VERSION: 0.45.0
   TINYGO_SHA256_LINUX_AMD64: a8557e525b8b125b02ca52b6ece5ec3bd9bda8e6d9a04321a3b3a9c5c82bc8a8
   TINYGO_SHA256_DARWIN_ARM64: 3feb25a3f5c0a9f95351724bd587611ff80fba29a6e26100d777ff8fe5c513a7
+  # Intel Software Development Emulator, for the AVX-512 kernels. The digest
+  # is of the downloaded .tar.xz.
+  SDE_URL: https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz
+  SDE_SHA512: 9c6d0d012648cb50eadb63d9fcb5813ae0d5dd253ac86201618e88742dfe5a30d6d184c8255243cb8a2047d6c36c772f40aa6fca5676c2858c30ef6b667cda43
 
 jobs:
   go:
@@ -40,6 +44,48 @@ jobs:
         run: go test ./...
       - name: go test -tags force_tinygo_logic
         run: go test -tags force_tinygo_logic ./...
+
+  # GitHub's x86 runners may lack AVX-512, so run the amd64 SIMD packages
+  # under Intel SDE emulating Sapphire Rapids (AVX-512 F/BW/VBMI). The
+  # x86cpu test fails if the emulated CPU is not detected, so the AVX-512
+  # kernels cannot be skipped silently. The ordinary go job covers the
+  # SSE2/SSSE3 kernels natively.
+  avx512:
+    name: go (ubuntu-latest, AVX-512 under Intel SDE)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Intel SDE
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$RUNNER_TEMP/sde
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/sde.tar.xz" "$SDE_URL"
+          echo "$SDE_SHA512  $dir/sde.tar.xz" | sha512sum -c -
+          tar -xJf "$dir/sde.tar.xz" -C "$dir" --strip-components=1
+          echo "SDE=$dir/sde64" >> "$GITHUB_ENV"
+      - name: Host CPU
+        run: grep -m1 'model name' /proc/cpuinfo; grep -o -w 'avx512[a-z_]*' /proc/cpuinfo | sort -u | tr '\n' ' ' || true; echo
+      - name: Test under SDE
+        shell: bash
+        env:
+          TINYGODRIVER_EXPECT_AVX512VBMI: "1"
+        run: |
+          set -euo pipefail
+          bin=$RUNNER_TEMP/tests
+          mkdir -p "$bin"
+          for pkg in internal/x86cpu internal/bytealg encoding/simdhex encoding/simdbase64; do
+            name=${pkg//\//_}
+            go test -c -o "$bin/$name.test" "./$pkg"
+            echo "::group::$pkg"
+            (cd "$pkg" && "$SDE" -spr -- "$bin/$name.test" -test.v -test.count=1)
+            echo "::endgroup::"
+          done
 
   tinygo:
     name: tinygo (${{ matrix.os }}, ${{ matrix.shard }})

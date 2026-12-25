@@ -1,4 +1,4 @@
-//go:build !((goexperiment.simd && (arm64 || amd64) && !tinygo && !bytealg_c) || ((tinygo || bytealg_c) && cgo && (arm64 || amd64) && (darwin || linux || windows)))
+//go:build !(((arm64 || amd64) && !tinygo && !bytealg_c && !purego) || ((tinygo || bytealg_c) && cgo && (arm64 || amd64) && (darwin || linux || windows)))
 
 package bytealg
 

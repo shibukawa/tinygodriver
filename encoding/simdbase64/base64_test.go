@@ -453,3 +453,30 @@ func BenchmarkBase64LineBreaks(b *testing.B) {
 		}
 	}
 }
+
+// TestWideLineWidths exercises the 64-character AVX-512 decoder's separator
+// handling: lines of every width up to 132, which end before, on or after a
+// quantum or block boundary, and invalid bytes in every lane of the first
+// three blocks. Inputs are long enough (>= 256 bytes) to select that kernel.
+func TestWideLineWidths(t *testing.T) {
+	for _, pair := range encodings()[:4] {
+		plain := []byte(pair.std.EncodeToString(randomBytes(768)))
+		for width := 1; width <= 132; width++ {
+			for _, separator := range []string{"\n", "\r\n", "\n\n\r"} {
+				var src []byte
+				for start := 0; start < len(plain); start += width {
+					src = append(src, plain[start:min(start+width, len(plain))]...)
+					src = append(src, separator...)
+				}
+				checkDecode(t, pair, src)
+			}
+		}
+		for lane := range 192 {
+			for _, c := range []byte{0, '!', '=', 0x80 | 'A', 0xff, '\n'} {
+				mutated := bytes.Clone(plain)
+				mutated[lane] = c
+				checkDecode(t, pair, mutated)
+			}
+		}
+	}
+}

@@ -28,19 +28,16 @@ decode kernels read their source without modifying it.
 | Build | Backend |
 |---|---|
 | Go, arm64 | Go assembly, NEON; no experiment needed |
-| Go, `GOEXPERIMENT=simd`, amd64 with AVX2 | `simd/archsimd`, runtime CPU check |
-| Go with the `purego` tag on arm64, amd64 without the experiment or AVX2, other architectures | Standard library |
+| Go, amd64 | Go assembly, baseline SSE2; no experiment or CPU check needed |
+| Go with the `purego` tag, other architectures | Standard library |
 | TinyGo with cgo, darwin/linux/windows arm64 | Clang vectors, NEON |
 | TinyGo with cgo, darwin/linux/windows amd64 | Clang vectors, baseline SSE2 |
 | Other TinyGo targets, or cgo disabled | Standard library |
 
 ```sh
 go build ./your/app
-GOEXPERIMENT=simd go build ./your/app
 tinygo build -opt=2 -o app ./your/app
 ```
-
-The first command is enough on arm64; the experiment only matters on amd64.
 
 SIMD starts at 32 raw bytes for encoding or 64 hex characters for decoding.
 The encoder reads 16 bytes and writes exactly 32 characters per step. The
@@ -57,8 +54,12 @@ low-nibble characters into two vectors, and maps every character through a
 either case become their value plus 16, everything else becomes zero. One
 UMINV over both vectors rejects the block if any lane is zero, and SLI merges
 the nibbles; the marker bit shifts out of the high nibble and lies outside the
-four inserted bits of the low one. Go's amd64 `archsimd` encoder widens bytes
-and maps nibbles arithmetically; its decoder packs even/odd nibbles. The C
+four inserted bits of the low one. Go's amd64 assembly uses only SSE2: the
+encoder maps nibbles arithmetically (PCMPGTB selects the letter offset) and
+PUNPCKLBW/PUNPCKHBW interleave them; the decoder validates with unsigned
+PMINUB range tests, joins each nibble pair with word shifts and narrows the
+words with PACKUSWB, which cannot saturate. It replaces the `archsimd`
+kernel, which needed `GOEXPERIMENT=simd` and AVX2. The C
 kernel uses Clang vectors without intrinsic headers, assembly libraries or
 instruction sets beyond SSE2 on amd64. The optional `hex_c` tag selects this
 C kernel under host Go for additional validation.
@@ -82,7 +83,7 @@ the caller's buffer with `AppendEncode`, avoiding an intermediate hex string.
 ```sh
 go test ./encoding/simdhex
 go test -tags purego ./encoding/simdhex
-GOEXPERIMENT=simd go test ./encoding/simdhex
+GOARCH=amd64 go test ./encoding/simdhex   # Rosetta on Apple silicon
 CC=clang go test -tags hex_c ./encoding/simdhex
 tinygo test ./encoding/simdhex
 tinygo test -opt=2 ./encoding/simdhex
