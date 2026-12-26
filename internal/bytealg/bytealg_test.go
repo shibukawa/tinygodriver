@@ -109,3 +109,62 @@ func BenchmarkByteKernels(b *testing.B) {
 		}
 	}
 }
+
+// TestWideKernels covers inputs long enough for the 64-byte AVX-512 kernels
+// (selected from 256 bytes) and their hand-off to the 16-byte and scalar
+// tails.
+func TestWideKernels(t *testing.T) {
+	key := uint32(0x7391fa02)
+	var k [4]byte
+	binary.LittleEndian.PutUint32(k[:], key)
+	for _, length := range []int{255, 256, 257, 271, 272, 319, 320, 321, 511, 512, 513, 767, 768, 1040} {
+		for align := range 4 {
+			backing := bytes.Repeat([]byte{0xa5}, align+length+64)
+			b := backing[align : align+length]
+			for i := range b {
+				b[i] = byte(i*37 + length)
+			}
+			want := bytes.Clone(backing)
+			n := Mask(b, key)
+			if Available && n != length&^15 {
+				t.Fatalf("Mask len=%d: processed %d", length, n)
+			}
+			for i := range n {
+				want[align+i] ^= k[i&3]
+			}
+			if !bytes.Equal(backing, want) {
+				t.Fatalf("Mask len=%d align=%d: wrong output or overwritten canary", length, align)
+			}
+			if ValidHeaderValue(b) != validHeaderScalar(b) {
+				t.Fatalf("ValidHeaderValue len=%d align=%d disagrees with scalar", length, align)
+			}
+		}
+	}
+	for _, length := range []int{256, 320, 335} {
+		for lane := range length {
+			for _, c := range []byte{0, 8, 9, 10, 31, 32, 126, 127, 128, 255} {
+				b := bytes.Repeat([]byte{'a'}, length)
+				b[lane] = c
+				want := (c >= 32 && c != 127) || c == 9
+				if got := ValidHeaderValue(b); got != want {
+					t.Fatalf("len=%d byte %d at lane %d: got %v, want %v", length, c, lane, got, want)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkMask(b *testing.B) {
+	for _, size := range []int{64, 512, 1024, 4096} {
+		for _, align := range []int{0, 4} {
+			b.Run(fmt.Sprintf("%d/align-%d", size, align), func(b *testing.B) {
+				buf := make([]byte, size+64)[align : align+size]
+				b.SetBytes(int64(size))
+				b.ReportAllocs()
+				for range b.N {
+					Mask(buf, 0x12345678)
+				}
+			})
+		}
+	}
+}

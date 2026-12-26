@@ -1,74 +1,62 @@
-//go:build goexperiment.simd && amd64 && !tinygo && !base64_c
+//go:build amd64 && !tinygo && !base64_c && !purego
 
 package simdbase64
 
-import "simd/archsimd"
+import "github.com/shibukawa/tinygodriver/internal/x86cpu"
 
-// Guard every entry to the AVX kernel, including on GOAMD64=v1 builds.
-var vectorAvailable = archsimd.X86.AVX2()
+// Go assembly kernels. The SSSE3 ones port vector_tinygo.c's x86 path;
+// SSSE3 (PSHUFB, PMADDUBSW) is beyond the GOAMD64=v1 baseline, so they are
+// guarded by a CPUID check. Larger inputs use AVX2 or AVX-512 VBMI,
+// whichever x86cpu selects. No GOEXPERIMENT is needed.
+var vectorAvailable = x86cpu.HasSSSE3
 
-var highBits = [2][16]byte{
-	{0, 0, 1, 2, 4, 8, 16, 32},
-	{0, 0, 1, 2, 4, 8, 16, 32},
-}
-var lowBits = [2][16]byte{
-	{42, 62, 62, 62, 62, 62, 62, 62, 62, 62, 60, 21, 20, 20, 20, 21},
-	{42, 62, 62, 62, 62, 62, 62, 62, 62, 62, 60, 20, 20, 21, 20, 28},
-}
-var decodeOffsets = [2][16]byte{
-	{0, 0, 19, 4, 191, 191, 185, 185},
-	{0, 0, 17, 4, 191, 191, 185, 185},
-}
+// level is fixed at init; see internal/bytealg for why a switch on it is
+// used instead of function values.
+var level = x86cpu.Best
 
-func validateVector(x, lo, hi, mask archsimd.Uint8x16) (archsimd.Uint8x16, archsimd.Uint8x16) {
-	h := highNibbles(x)
-	return h, lookup(lo, x.And(mask)).And(lookup(hi, h))
-}
+//go:noescape
+func decodeSSSE3(dst, src []byte, url bool) (read, written int)
 
-func translateVector(x, h, delta, special, correction archsimd.Uint8x16) archsimd.Uint8x16 {
-	return x.Add(lookup(delta, h)).Add(correction.Masked(x.Equal(special)))
-}
+//go:noescape
+func encodeSSSE3(dst, src []byte, url bool) int
 
-func lookup(table, indices archsimd.Uint8x16) archsimd.Uint8x16 {
-	// Callers provide indices in 0..15 or 0xff (zero fill), so the x86
-	// modulo-16 behavior and ARM's out-of-range behavior agree here.
-	return table.PermuteOrZero(indices.BitsToInt8())
-}
+//go:noescape
+func decodeAVX2(dst, src []byte, url bool) (read, written int)
 
-func allNonzero(x archsimd.Uint8x16) bool {
-	return x.Equal(archsimd.BroadcastUint8x16(0)).ToBits() == 0
-}
+//go:noescape
+func encodeAVX2(dst, src []byte, url bool) int
 
-func highNibbles(x archsimd.Uint8x16) archsimd.Uint8x16 {
-	return x.ReshapeToUint32s().ShiftAllRight(4).ReshapeToUint8s().And(archsimd.BroadcastUint8x16(15))
-}
+//go:noescape
+func decodeAVX512(dst, src []byte, url bool) (read, written int)
 
-type decodePacker struct {
-	shuffle      archsimd.Uint8x16
-	pairs, low12 archsimd.Uint32x4
-}
+//go:noescape
+func encodeAVX512(dst, src []byte, url bool) int
 
-func newDecodePacker() decodePacker {
-	return decodePacker{archsimd.LoadUint8x16Array(&decodePack), archsimd.BroadcastUint32x4(0x003f003f), archsimd.BroadcastUint32x4(0x00000fff)}
-}
-func (p decodePacker) pack(v archsimd.Uint8x16) archsimd.Uint8x16 {
-	w := v.ReshapeToUint32s()
-	pairs := w.And(p.pairs).ShiftAllLeft(6).Or(w.ShiftAllRight(8).And(p.pairs))
-	out := pairs.And(p.low12).ShiftAllLeft(12).Or(pairs.ShiftAllRight(16))
-	return lookup(out.ReshapeToUint8s(), p.shuffle)
+// The wide kernels consume only complete quanta, and CR/LF between them;
+// the SSSE3 kernel continues from where they stop, including the fringes.
+func decodeVector(dst, src []byte, url bool) (int, int) {
+	if len(src) >= 256 && level != x86cpu.SSE {
+		var read, written int
+		if level == x86cpu.AVX512 {
+			read, written = decodeAVX512(dst, src, url)
+		} else {
+			read, written = decodeAVX2(dst, src, url)
+		}
+		r, w := decodeSSSE3(dst[written:], src[read:], url)
+		return read + r, written + w
+	}
+	return decodeSSSE3(dst, src, url)
 }
 
-type encodePacker struct {
-	expand archsimd.Uint8x16
-	m1, m2 archsimd.Uint32x4
-}
-
-func newEncodePacker() encodePacker {
-	return encodePacker{archsimd.LoadUint8x16Array(&encodeExpand), archsimd.BroadcastUint32x4(0x0000ff00), archsimd.BroadcastUint32x4(0x00ff0000)}
-}
-func (p encodePacker) pack(v, mask archsimd.Uint8x16) archsimd.Uint8x16 {
-	x := lookup(v, p.expand).ReshapeToUint32s()
-	// The shuffle clears each word's high byte, so x>>18 already fits six
-	// bits. Masking once at the end keeps this receiver below four vectors.
-	return x.ShiftAllRight(18).Or(x.ShiftAllRight(4).And(p.m1)).Or(x.ShiftAllLeft(10).And(p.m2)).Or(x.ShiftAllLeft(24)).ReshapeToUint8s().And(mask)
+func encodeVector(dst, src []byte, url bool) int {
+	n := 0
+	if len(src) >= 192 {
+		switch level {
+		case x86cpu.AVX512:
+			n = encodeAVX512(dst, src, url)
+		case x86cpu.AVX2:
+			n = encodeAVX2(dst, src, url)
+		}
+	}
+	return n + encodeSSSE3(dst[n/3*4:], src[n:], url)
 }

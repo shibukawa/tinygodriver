@@ -19,6 +19,10 @@ env:
   TINYGO_VERSION: 0.45.0
   TINYGO_SHA256_LINUX_AMD64: a8557e525b8b125b02ca52b6ece5ec3bd9bda8e6d9a04321a3b3a9c5c82bc8a8
   TINYGO_SHA256_DARWIN_ARM64: 3feb25a3f5c0a9f95351724bd587611ff80fba29a6e26100d777ff8fe5c513a7
+  # Intel Software Development Emulator, for the AVX-512 kernels. The digest
+  # is of the downloaded .tar.xz.
+  SDE_URL: https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz
+  SDE_SHA512: 9c6d0d012648cb50eadb63d9fcb5813ae0d5dd253ac86201618e88742dfe5a30d6d184c8255243cb8a2047d6c36c772f40aa6fca5676c2858c30ef6b667cda43
 
 jobs:
   go:
@@ -40,6 +44,81 @@ jobs:
         run: go test ./...
       - name: go test -tags force_tinygo_logic
         run: go test -tags force_tinygo_logic ./...
+
+  # The amd64 SIMD packages select SSE, AVX2 or AVX-512 kernels at init.
+  # GitHub's x86 runners all have AVX2 but only some expose AVX-512, so test
+  # the SSE and AVX2 kernels natively with TINYGODRIVER_X86LEVEL, and the
+  # AVX-512 ones natively when the runner has AVX-512 VBMI or else under
+  # Intel SDE emulating Sapphire Rapids. TestLevel panics if a forced level
+  # exceeds the CPU and the x86cpu test fails if AVX-512 VBMI is expected but
+  # not detected, so no kernel family can be skipped silently.
+  #
+  # On AMD hosts SDE occasionally hung (ignoring SIGTERM) or produced one
+  # wrong result in repeated runs, while the same tests passed natively on
+  # AVX-512 hardware every time; SDE runs are therefore time-limited and
+  # retried twice, and each retry is reported. A real kernel bug fails all
+  # three attempts.
+  avx512:
+    name: go (ubuntu-latest, SIMD levels)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Intel SDE
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$RUNNER_TEMP/sde
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/sde.tar.xz" "$SDE_URL"
+          echo "$SDE_SHA512  $dir/sde.tar.xz" | sha512sum -c -
+          tar -xJf "$dir/sde.tar.xz" -C "$dir" --strip-components=1
+          echo "SDE=$dir/sde64" >> "$GITHUB_ENV"
+      - name: Host CPU
+        run: grep -m1 'model name' /proc/cpuinfo; grep -o -w 'avx512[a-z_]*' /proc/cpuinfo | sort -u | tr '\n' ' ' || true; echo
+      - name: Test the AVX-512 kernels
+        shell: bash
+        env:
+          TINYGODRIVER_EXPECT_AVX512VBMI: "1"
+          TINYGODRIVER_X86LEVEL: avx512
+        run: |
+          set -euo pipefail
+          native=false
+          grep -q -w avx512vbmi /proc/cpuinfo && native=true
+          echo "native AVX-512 VBMI: $native"
+          bin=$RUNNER_TEMP/tests
+          mkdir -p "$bin"
+          for pkg in internal/x86cpu internal/bytealg encoding/simdhex encoding/simdbase64; do
+            name=${pkg//\//_}
+            go test -c -o "$bin/$name.test" "./$pkg"
+            echo "::group::$pkg"
+            if $native; then
+              (cd "$pkg" && "$bin/$name.test" -test.v -test.count=1)
+            else
+              ok=false
+              for attempt in 1 2 3; do
+                if (cd "$pkg" && timeout -k 10 300 "$SDE" -spr -- "$bin/$name.test" -test.v -test.count=1); then
+                  ok=true
+                  break
+                fi
+                echo "::warning::$pkg failed under SDE (attempt $attempt)"
+              done
+              $ok
+            fi
+            echo "::endgroup::"
+          done
+      - name: Test the SSE and AVX2 kernels natively
+        shell: bash
+        run: |
+          set -euo pipefail
+          for level in sse avx2; do
+            echo "::group::$level"
+            TINYGODRIVER_X86LEVEL=$level go test -count=1 ./internal/bytealg ./encoding/simdhex ./encoding/simdbase64
+            echo "::endgroup::"
+          done
 
   tinygo:
     name: tinygo (${{ matrix.os }}, ${{ matrix.shard }})

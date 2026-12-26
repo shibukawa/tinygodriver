@@ -65,7 +65,12 @@ func checkDecode(t *testing.T, pair encodingPair, src []byte) {
 		backing := bytes.Repeat([]byte{0xa5}, size+16)
 		n, err := pair.ours.Decode(backing[:size], src)
 		if !bytes.Equal(backing[:n], want) || fmt.Sprint(err) != fmt.Sprint(wantErr) {
-			t.Fatalf("%s Decode mismatch", pair.name)
+			diff := 0
+			for diff < min(n, len(want)) && backing[diff] == want[diff] {
+				diff++
+			}
+			t.Fatalf("%s Decode(dst[:%d]) mismatch: n=%d err=%v, want n=%d err=%v, first difference at %d of %d-byte input",
+				pair.name, size, n, err, len(want), wantErr, diff, len(src))
 		}
 		if !bytes.Equal(backing[size:], bytes.Repeat([]byte{0xa5}, 16)) {
 			t.Fatal("decode wrote beyond dst length")
@@ -450,6 +455,88 @@ func BenchmarkBase64LineBreaks(b *testing.B) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestWideLineWidths exercises the 64-character AVX-512 decoder's separator
+// handling: lines of every width up to 132, which end before, on or after a
+// quantum or block boundary, and invalid bytes in every lane of the first
+// three blocks. Inputs are long enough (>= 256 bytes) to select that kernel.
+func TestWideLineWidths(t *testing.T) {
+	for _, pair := range encodings()[:4] {
+		plain := []byte(pair.std.EncodeToString(randomBytes(768)))
+		for width := 1; width <= 132; width++ {
+			for _, separator := range []string{"\n", "\r\n", "\n\n\r"} {
+				var src []byte
+				for start := 0; start < len(plain); start += width {
+					src = append(src, plain[start:min(start+width, len(plain))]...)
+					src = append(src, separator...)
+				}
+				checkDecode(t, pair, src)
+			}
+		}
+		for lane := range 192 {
+			for _, c := range []byte{0, '!', '=', 0x80 | 'A', 0xff, '\n'} {
+				mutated := bytes.Clone(plain)
+				mutated[lane] = c
+				checkDecode(t, pair, mutated)
+			}
+		}
+	}
+}
+
+// TestLineModeMutations targets the AVX-512 decoder's line mode, which is
+// learned from the first line and then decodes each line of the same width
+// and separator in one step: every byte of the second and third lines, and
+// their separators, is replaced, and lines are shortened, lengthened or
+// followed by blank lines.
+func TestLineModeMutations(t *testing.T) {
+	var ctx string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("failing case: %s", ctx)
+		}
+	})
+	for _, pair := range encodings()[:2] {
+		plain := pair.std.EncodeToString(randomBytes(768))
+		for _, width := range []int{4, 32, 60, 64, 76, 100, 128} {
+			for _, separator := range []string{"\n", "\r\n", "\r"} {
+				var lines []string
+				for start := 0; start < len(plain); start += width {
+					lines = append(lines, plain[start:min(start+width, len(plain))])
+				}
+				src := []byte(strings.Join(lines, separator) + separator)
+				ctx = fmt.Sprintf("%s width=%d separator=%q unmodified", pair.name, width, separator)
+				checkDecode(t, pair, src)
+				lineStart := width + len(separator)
+				for pos := lineStart; pos < min(len(src), 3*lineStart); pos++ {
+					for _, c := range []byte{'!', '=', '\n', '\r', 0x80 | 'A', 'A'} {
+						if src[pos] == c {
+							continue
+						}
+						mutated := bytes.Clone(src)
+						mutated[pos] = c
+						ctx = fmt.Sprintf("%s width=%d separator=%q byte %d = %q", pair.name, width, separator, pos, c)
+						checkDecode(t, pair, mutated)
+					}
+				}
+				for _, line := range []int{1, 2, 5} {
+					if line >= len(lines)-1 {
+						continue
+					}
+					for k, change := range []func([]string) []string{
+						func(l []string) []string { l[line] = l[line][:len(l[line])-4]; return l },
+						func(l []string) []string { l[line] += "AAAA"; return l },
+						func(l []string) []string { l[line] += separator; return l },
+						func(l []string) []string { l[line] = ""; return l },
+					} {
+						changed := change(append([]string(nil), lines...))
+						ctx = fmt.Sprintf("%s width=%d separator=%q line %d change %d (shorten, lengthen, blank after, empty)", pair.name, width, separator, line, k)
+						checkDecode(t, pair, []byte(strings.Join(changed, separator)+separator))
+					}
+				}
+			}
 		}
 	}
 }

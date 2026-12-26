@@ -1,5 +1,125 @@
 # SIMD and decoder improvements — 2026-10-20
 
+**Update 2026-12-25: Go assembly everywhere.** No package uses
+`simd/archsimd` any more, and no build needs `GOEXPERIMENT=simd`. The
+remaining `archsimd` kernels — `internal/bytealg` on both architectures and
+the amd64 Base64 and hex backends — are now Go assembly: NEON on arm64, SSE2
+for `bytealg` and hex on amd64 (the GOAMD64=v1 baseline, no CPU check) and
+SSSE3 behind a CPUID check for Base64 on amd64. The `purego` tag selects the
+scalar/standard-library paths. Reasons: `archsimd` lacks structured
+loads/stores, shift-insert and multi-register TBL on arm64; the experiment is
+off in ordinary builds, so default amd64 builds never used SIMD; and Go 1.28
+enables only a stable `archsimd` subset by default, available only to modules
+declaring `go 1.28`, so the old `bytealg` code failed to build under Go 1.28rc1
+with `GOEXPERIMENT=simd`, and the Base64/hex amd64 code used methods outside
+that subset.
+
+Go 1.28rc1's `encoding/base64` and `encoding/hex` remain scalar (small
+bounds-check and buffer changes only), so the Base64 and hex kernels were not
+rewritten. Apple M1, darwin/arm64, `GOMAXPROCS=1`, five 300 ms samples,
+medians, binary GiB/s:
+
+| 64 KiB | Go 1.28rc1 standard library | this repository (Go 1.28rc1) |
+|---|---:|---:|
+| Base64 encode | 2.08 | 18.19 |
+| Base64 decode, plain | 2.07 | 9.49 |
+| Base64 decode, MIME 76/LF | 1.47 | 8.90 |
+| hex encode | 1.70 | 23.71 |
+| hex decode | 1.61 | 13.36 |
+
+`bytealg` on the same M1 against the previous `archsimd` kernel (Go 1.27.3,
+`GOEXPERIMENT=simd`): header validation rises from 14.88 to 18.55 GiB/s at
+256 bytes and from 17.43 to 25.56 GiB/s at 4 KiB. WebSocket masking is
+unchanged at 16, 32 and 1024 bytes (±2%) but 13% slower at 512 bytes
+(12.38 → 14.04 ns). A `Mask`-only microbenchmark varies by ±15% in both
+directions with size and alignment (geometric mean −1.4%); no loop form
+(LD1/ST1 ×4, LDP/STP Q, interleaved LDR/STR Q, PCALIGN) changed the 512-byte
+case. Under Rosetta (not native amd64 performance), the new amd64 assembly
+against the old AVX2 `archsimd` kernels: Base64 +30–90%, hex 1.8–7.8× and
+header validation 2.5–4.4×.
+
+**amd64 kernel levels.** `internal/x86cpu` picks one level at init: AVX-512
+(F/BW/VBMI; Intel Ice Lake and later server parts, AMD Zen 4 and later; not
+darwin), else AVX2 (Intel Haswell and later, including client CPUs from
+Alder Lake on, which lack AVX-512; all AMD Zen), else SSE2/SSSE3. Inputs of
+at least 256 bytes (192 raw bytes for Base64 encoding) use the selected wide
+kernels, which hand their remainder to the 128-bit ones. Each package
+dispatches with a `switch` on that level: assembly called through function
+values would add an ABI wrapper and an indirect call and make every
+argument escape. Rosetta 2 runs AVX2 without reporting it in CPUID; the
+256-bit kernels measured about half the speed of the 128-bit ones there, so
+Rosetta keeps SSE by default. `TINYGODRIVER_X86LEVEL=sse|avx2|avx512` forces
+a level in tests and benchmarks. CI tests SSE and AVX2 natively, and
+AVX-512 natively when the runner exposes AVX-512 VBMI or else under Intel
+SDE emulating Sapphire Rapids. SDE on AMD hosts occasionally hung or once
+returned a wrong result in repeated runs that passed every time natively
+(20 of 20 on an Intel Xeon 6975P-C) and under SDE on Intel hosts, so SDE
+runs are time-limited and retried twice with a warning.
+
+The three levels on two GitHub runners (six rotated rounds of 300 ms
+samples, medians, GiB/s at 64 KiB unless noted):
+
+| | Intel Xeon 8573C SSE | AVX2 | AVX-512 | AMD EPYC 9V45 (Zen 5) SSE | AVX2 | AVX-512 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base64 encode | 8.88 | 15.76 | 26.56 | 14.79 | 25.93 | 80.48 |
+| Base64 decode, plain | 5.76 | 11.15 | 22.10 | 10.05 | 19.00 | 63.29 |
+| Base64 decode, MIME 76/LF | 5.26 | 8.39 | 11.68 | 9.50 | 15.13 | 31.87 |
+| Base64 decode, 64 characters/LF | 5.79 | 10.57 | 9.96 | 10.20 | 19.02 | 26.49 |
+| Base64 decode, 32 characters/LF | 3.64 | 3.64 | 7.43 | 6.54 | 6.62 | 18.75 |
+| hex encode | 10.23 | 19.18 | 19.85 | | | |
+| hex decode | 4.06 | 9.34 | 18.45 | | | |
+| header validation, 4 KiB | 18.06 | 35.13 | 57.45 | 35.31 | 75.03 | 65.19 |
+| mask, 4 KiB | 72.48 | 97.33 | 147.69 | 83.97 | 155.18 | 230.30 |
+
+The Zen 5 header figure predates unrolling the AVX-512 loop four times,
+which the Intel figure includes; the Zen 5 run's hex rows were lost to a
+benchmark-pattern error. The AVX2 Base64 decoder keeps SSSE3's MIME and
+plain loops, so 32-character lines fall back to the SSSE3 kernel at its
+speed. The 64-character row on Intel predates skipping the empty tail in
+the AVX-512 line mode, which was not re-measured.
+
+Earlier comparisons with the previous kernels follow.
+
+Native amd64 measurements on GitHub's ubuntu-latest runners (shared VMs),
+Go 1.27, `GOMAXPROCS=1`, six rotated rounds of 300 ms samples, medians,
+GiB/s at 64 KiB. "Old" is `main` built with `GOEXPERIMENT=simd` (the AVX2
+`archsimd` kernels); "SSE" is this change with `TINYGODRIVER_NOAVX512=1`
+(the SSE2/SSSE3 kernels; now `TINYGODRIVER_X86LEVEL=sse`). AMD EPYC 9V74
+(Zen 4), before the AVX2 kernels existed:
+
+| 64 KiB | standard library | old | SSE | AVX-512 |
+|---|---:|---:|---:|---:|
+| Base64 encode | 1.45 | 7.67 | 11.67 | 44.32 |
+| Base64 decode, plain | 1.19 | 4.90 | 7.83 | 34.79 |
+| Base64 decode, MIME 76/LF | 1.01 | 4.58 | 7.21 | 17.25 |
+| Base64 decode, 64 characters/LF | 0.84 | 3.86 | 7.30 | 15.51 |
+| Base64 decode, 32 characters/LF | 0.65 | 3.11 | 4.48 | 10.77 |
+| Base64 decode, 76 characters/CR-LF | 0.99 | 4.62 | 6.99 | 16.85 |
+| hex encode | 1.13 | 3.72 | 14.47 | 35.43 |
+| hex decode | 1.30 | 3.64 | 6.30 | 26.98 |
+| header validation, 4 KiB | — | 10.57 | 28.44 | 39.57 |
+| WebSocket mask, 1 KiB | — | 38.71 | 46.03 | 46.01 |
+
+At 1 KiB the AVX-512 kernels reach 30.1 GiB/s Base64 encoding, 17.6 plain
+decoding, 33.5 hex encoding and 25.4 hex decoding. An earlier run on an
+EPYC 9V45 (Zen 5), before the decoder's line mode, measured 78.0 GiB/s
+encoding and 63.7 GiB/s plain decoding; on an EPYC 7763 (Zen 3, no
+AVX-512) the SSE kernels beat the old AVX2 ones by 42–71% (Base64) and up
+to 3.9× (hex encoding). That Zen 5 run also showed the AVX-512 decoder
+falling below SSSE3 on line-broken input (MIME 4.5 against 8.9 GiB/s),
+because each separator made the next address depend on a vector result;
+the line mode described in the Base64 README fixed this. WebSocket masking
+is bound by store bandwidth, so 64-byte vectors gain nothing over 16-byte
+ones. Header validation of 32 bytes measured 2.08 → 1.47 GiB/s on Zen 4:
+that input takes the unchanged scalar loop, whose machine code is identical
+but now straddles a 64-byte boundary; `ValidHeaderValue` has no caller.
+
+Verification: native arm64 and Rosetta amd64 (`GOAMD64=v1`) tests with
+Go 1.27.3 and Go 1.28rc1 (with and without `GOEXPERIMENT=simd`), `purego`,
+the `*_c` Clang backends, TinyGo 0.45.0 and `go vet` for linux, windows,
+386 and wasip1. Fuzzing on Rosetta covered hex for 15 s and Base64 for 30 s.
+The rest of this document describes the 2026-10-20 measurements and backends.
+
 The shared zstd decoder now interleaves its four independent Huffman streams.
 TinyGo also reloads bit windows with an overlapping 64-bit read. Standard Go's
 compact refill remains eligible for inlining: using the larger reload there
@@ -183,8 +303,8 @@ kernels. The streaming and dump adapters delegate to the standard library.
 ## Backend selection and verification
 
 The shared [byte kernels](internal/bytealg/README.md) use NEON on arm64.
-Go's amd64 path checks AVX2 at runtime; the C amd64 path requires only baseline
-SSE2. Ordinary Go, unsupported architectures, and TinyGo builds without cgo
+Since 2026-12-25 Go's amd64 path is SSE2 assembly (it previously checked AVX2
+at runtime); the C amd64 path also requires only baseline SSE2. Ordinary Go, unsupported architectures, and TinyGo builds without cgo
 retain their scalar/standard-library paths. All loads and stores remain inside
 the provided slice's length.
 
@@ -208,9 +328,9 @@ Verification completed:
 ## Reproduction
 
 ```sh
-GOEXPERIMENT=simd go test ./internal/bytealg -run '^$' \
+go test ./internal/bytealg -run '^$' \
   -bench '^BenchmarkByteKernels$' -benchmem -benchtime=300ms -count=5
-GOEXPERIMENT=simd go test ./websocket -run '^$' \
+go test ./websocket -run '^$' \
   -bench '^BenchmarkMaskBytes$/^size-(16|32|512|1024)$/^align-4$/^word$' \
   -benchmem -benchtime=300ms -count=5
 go test -tags force_tinygo_logic ./compress/zstd -run '^$' \
